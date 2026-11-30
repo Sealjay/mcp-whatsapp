@@ -33,16 +33,14 @@ type productionDriver struct {
 	// onSuccess connects the main client (issue #127).
 	rebindAfterPairing func()
 
-	pairingMu     sync.Mutex
-	activePairing *pairingAttempt
+	pairingMu        sync.Mutex
+	activePairing    *pairingAttempt
+	pairingError     error
+	ownershipBlocked bool
 }
 
 func newProductionDriver(c *client.Client) *productionDriver {
-	return &productionDriver{
-		c:                  c,
-		newPairingSession:  func() pairingSession { return c.NewPairingSession() },
-		rebindAfterPairing: c.RebindAfterPairing,
-	}
+	return &productionDriver{c: c}
 }
 
 func (p *productionDriver) IsLoggedIn() bool { return p.c.IsLoggedIn() }
@@ -50,10 +48,20 @@ func (p *productionDriver) IsLoggedIn() bool { return p.c.IsLoggedIn() }
 func (p *productionDriver) IsConnected() bool { return p.c.IsConnected() }
 
 func (p *productionDriver) StartPairing(ctx context.Context, onQR func(string), onSuccess func(), onExpired func()) error {
-	if p.newPairingSession == nil {
-		return errors.New("pairing session factory is not configured")
+	if p.MCPUnavailable() {
+		return p.PairingError()
 	}
-	session := p.newPairingSession()
+	var session pairingSession
+	if p.newPairingSession != nil {
+		session = p.newPairingSession()
+	} else if p.c != nil {
+		candidate, err := p.c.PreparePairingSession(ctx)
+		if err != nil {
+			p.setPairingError(err)
+			return err
+		}
+		session = candidate
+	}
 	if session == nil {
 		return errors.New("failed to create pairing session")
 	}
@@ -61,10 +69,10 @@ func (p *productionDriver) StartPairing(ctx context.Context, onQR func(string), 
 	attempt := &pairingAttempt{session: session, cancel: cancel}
 	p.pairingMu.Lock()
 	p.activePairing = attempt
+	p.pairingError = nil
 	p.pairingMu.Unlock()
 
 	if p.c != nil {
-		p.c.StartEventHandler()
 		if p.c.IsConnected() {
 			p.c.Disconnect()
 		}
@@ -95,6 +103,9 @@ func (p *productionDriver) StartPairing(ctx context.Context, onQR func(string), 
 					if terminalEvent != "" && terminalEvent != whatsmeow.QRChannelTimeout.Event {
 						session.Disconnect()
 					}
+					if candidate, ok := session.(*client.Client); ok && candidate.PairOwnershipError() != nil {
+						p.setPairingError(candidate.PairOwnershipError())
+					}
 					p.clearPairingAttempt(attempt)
 					if onExpired != nil {
 						onExpired()
@@ -109,7 +120,15 @@ func (p *productionDriver) StartPairing(ctx context.Context, onQR func(string), 
 				case "success":
 					session.Disconnect()
 					p.clearPairingAttempt(attempt)
-					if p.rebindAfterPairing != nil {
+					if candidate, ok := session.(*client.Client); ok {
+						if err := p.c.AcceptPairing(ctx, candidate); err != nil {
+							p.blockOwnershipHandoff()
+							if onExpired != nil {
+								onExpired()
+							}
+							return
+						}
+					} else if p.rebindAfterPairing != nil {
 						p.rebindAfterPairing()
 					}
 					if onSuccess != nil {
@@ -176,4 +195,29 @@ func (p *productionDriver) clearPairingAttempt(attempt *pairingAttempt) {
 		p.activePairing = nil
 	}
 	p.pairingMu.Unlock()
+}
+
+func (p *productionDriver) PairingError() error {
+	p.pairingMu.Lock()
+	defer p.pairingMu.Unlock()
+	return p.pairingError
+}
+
+func (p *productionDriver) setPairingError(err error) {
+	p.pairingMu.Lock()
+	defer p.pairingMu.Unlock()
+	p.pairingError = err
+}
+
+func (p *productionDriver) blockOwnershipHandoff() {
+	p.pairingMu.Lock()
+	defer p.pairingMu.Unlock()
+	p.ownershipBlocked = true
+	p.pairingError = errors.New("could not verify store ownership; restart the daemon to recheck the saved session")
+}
+
+func (p *productionDriver) MCPUnavailable() bool {
+	p.pairingMu.Lock()
+	defer p.pairingMu.Unlock()
+	return p.ownershipBlocked
 }

@@ -6,7 +6,10 @@
 <style>body{font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem}</style>
 </head><body>
 <h1>Pair WhatsApp</h1>
-{{if or .Expired .RetryIn}}
+{{if .PairingError}}
+<p role="alert">{{.PairingError}}</p>
+{{if .RetryIn}}<p>To retry pairing, reload this page in {{.RetryIn}} seconds.</p>{{else}}<p><a href="/pair">Start a new pairing session</a></p>{{end}}
+{{else if or .Expired .RetryIn}}
 <p><strong>The pairing session expired.</strong> WhatsApp closes an unused pairing session after a few minutes.</p>
 {{if .RetryIn}}<p>A new session can start in {{.RetryIn}} seconds: reload this page then.</p>{{else}}<p><a href="/pair">Start a new pairing session</a></p>{{end}}
 {{else}}

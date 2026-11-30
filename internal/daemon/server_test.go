@@ -251,7 +251,7 @@ func TestOriginMiddlewareRejectsCrossOriginRequest(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
-	h := originMiddleware(next)
+	h := authorityMiddleware(next, "", "8765", "")
 
 	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8765/mcp", nil)
 	req.Host = "127.0.0.1:8765"
@@ -267,7 +267,7 @@ func TestOriginMiddlewareAllowsMatchingOrigin(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
-	h := originMiddleware(next)
+	h := authorityMiddleware(next, "", "8765", "")
 
 	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8765/mcp", nil)
 	req.Host = "127.0.0.1:8765"
@@ -276,5 +276,79 @@ func TestOriginMiddlewareAllowsMatchingOrigin(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want 204", rec.Code)
+	}
+}
+
+func TestAuthorityMiddleware(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	handler := authorityMiddleware(next, "192.0.2.8", "8765", "public.example:443")
+	for _, test := range []struct {
+		name    string
+		host    string
+		origins []string
+		want    int
+	}{
+		{"native loopback", "127.0.0.1:8765", nil, http.StatusNoContent},
+		{"IPv6 loopback", "[::1]:8765", []string{"http://[::1]:8765"}, http.StatusNoContent},
+		{"browser proxy", "localhost:8765", []string{"https://public.example"}, http.StatusNoContent},
+		{"explicit bind", "192.0.2.8:8765", nil, http.StatusNoContent},
+		{"unrecognised host", "unrecognised.example:8765", nil, http.StatusForbidden},
+		{"different port", "localhost:8766", nil, http.StatusForbidden},
+		{"wrong browser scheme", "localhost:8765", []string{"http://public.example"}, http.StatusForbidden},
+		{"duplicate origin", "localhost:8765", []string{"http://localhost:8765", "http://localhost:8765"}, http.StatusForbidden},
+		{"empty origin", "localhost:8765", []string{""}, http.StatusForbidden},
+		{"origin with path", "localhost:8765", []string{"http://localhost:8765/path"}, http.StatusForbidden},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/pair", nil)
+			req.Host = test.host
+			for _, origin := range test.origins {
+				req.Header.Add("Origin", origin)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != test.want {
+				t.Fatalf("status = %d, want %d", rec.Code, test.want)
+			}
+		})
+	}
+}
+
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+func (r *deadlineRecorder) SetWriteDeadline(deadline time.Time) error {
+	r.deadline = deadline
+	return nil
+}
+
+func TestMCPDeadlineMiddleware(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	for _, test := range []struct {
+		method, path string
+		extended     bool
+	}{
+		{http.MethodPost, "/mcp", true},
+		{http.MethodGet, "/mcp", false},
+		{http.MethodPost, "/pair/reset", false},
+	} {
+		rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		start := time.Now()
+		mcpDeadlineMiddleware(next).ServeHTTP(rec, httptest.NewRequest(test.method, test.path, nil))
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("%s %s status = %d", test.method, test.path, rec.Code)
+		}
+		if test.extended && rec.deadline.Before(start.Add(mcpWriteTimeout)) {
+			t.Fatalf("%s %s deadline = %v", test.method, test.path, rec.deadline)
+		}
+		if !test.extended && !rec.deadline.IsZero() {
+			t.Fatalf("%s %s got an extended deadline", test.method, test.path)
+		}
 	}
 }

@@ -21,14 +21,6 @@ func TestListChatsByLabelPaginationOverflowThroughReadOnlyMCP(t *testing.T) {
 	}
 	defer st.Close()
 
-	const labelID = "1"
-	if err := st.UpsertLabel(context.Background(), labelID, "Lead", 0, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.SetChatLabel(context.Background(), labelID, "447700000001@s.whatsapp.net", true); err != nil {
-		t.Fatal(err)
-	}
-
 	c, err := client.New(context.Background(), client.Config{
 		StoreDir:      dir,
 		Store:         st,
@@ -39,6 +31,14 @@ func TestListChatsByLabelPaginationOverflowThroughReadOnlyMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Disconnect()
+
+	const labelID = "1"
+	if err := st.UpsertLabel(context.Background(), labelID, "Lead", 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetChatLabel(context.Background(), labelID, "447700000001@s.whatsapp.net", true); err != nil {
+		t.Fatal(err)
+	}
 
 	srv := NewReadOnlyServer(c, nil, true)
 	mux := http.NewServeMux()

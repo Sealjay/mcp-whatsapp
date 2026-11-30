@@ -31,7 +31,8 @@ const (
 
 // pairPageData is the template context for pair pages.
 type pairPageData struct {
-	CSRFToken string
+	PairingError string
+	CSRFToken    string
 	// Expired is set when the last pairing session ended without pairing
 	// and no new one started on this load.
 	Expired bool
@@ -171,6 +172,11 @@ func (h *pairHandlers) handlePairPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	data.Expired = h.cache.Expired()
+	if reporter, ok := h.reset.(interface{ PairingError() error }); ok {
+		if err := reporter.PairingError(); err != nil {
+			data.PairingError = err.Error()
+		}
+	}
 	if err := pairTmpl.Execute(w, data); err != nil {
 		http.Error(w, "template error", http.StatusInternalServerError)
 	}

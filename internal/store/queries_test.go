@@ -614,3 +614,28 @@ func TestGetMessageAtOrBefore_NothingThatFarBack(t *testing.T) {
 		t.Fatalf("expected sql.ErrNoRows, got %v", err)
 	}
 }
+
+func TestMessageContextRespectsChatScope(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	const chat = "447700000002@s.whatsapp.net"
+	if _, err := s.db.Exec("INSERT INTO messages (id, chat_jid, sender, timestamp, is_from_me, content) VALUES (?, ?, ?, ?, ?, ?)",
+		"a3", chat, "447700000002", utcTimestampText(mustTime(t, "2026-01-03 12:00:00")), false, "scoped target"); err != nil {
+		t.Fatal(err)
+	}
+	messages, _, err := s.ListMessagesPage(ctx, ListMessagesParams{ChatJID: chat, Query: "scoped target", IncludeContext: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) == 0 {
+		t.Fatal("expected the scoped target")
+	}
+	for _, message := range messages {
+		if message.ChatJID != chat {
+			t.Fatalf("context includes chat %q, want %q", message.ChatJID, chat)
+		}
+	}
+	if _, err := s.GetMessageContext(ctx, "a3", 1, 1); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("expected an ambiguous message error, got %v", err)
+	}
+}

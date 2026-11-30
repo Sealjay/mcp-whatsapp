@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +19,7 @@ import (
 const (
 	maxRequestBodyBytes = 1 << 20
 	requestTimeout      = 30 * time.Second
+	mcpWriteTimeout     = 6*time.Minute + 30*time.Second
 )
 
 // pairDriver is the minimal surface the Server needs from the underlying
@@ -51,6 +54,8 @@ type Config struct {
 	Driver    pairDriver
 	MCPMount  func(mux *http.ServeMux)
 	AuthToken string
+	// PublicOrigin is an optional HTTPS browser origin for bearer-authenticated proxies.
+	PublicOrigin string
 }
 
 // Server is the long-lived daemon process. Safe for a single Run call.
@@ -72,6 +77,13 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.Driver == nil {
 		return nil, errors.New("daemon.New: Driver required")
+	}
+	if cfg.PublicOrigin != "" {
+		scheme, authority := originAuthority(cfg.PublicOrigin)
+		if cfg.AuthToken == "" || scheme != "https" || authority == "" {
+			return nil, errors.New("WHATSAPP_MCP_PUBLIC_ORIGIN requires bearer authentication and a single HTTPS origin")
+		}
+		cfg.PublicOrigin = authority
 	}
 	cache := NewPairCache()
 	return &Server{
@@ -134,12 +146,17 @@ func (s *Server) Run(ctx context.Context) error {
 		})
 	}
 
-	rootHandler := requestLimitMiddleware(originMiddleware(authMiddleware(mux, s.cfg.AuthToken)))
-
 	ln, err := net.Listen("tcp", s.cfg.Addr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
+
+	bindHost, _, _ := net.SplitHostPort(s.cfg.Addr)
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	if s.cfg.AuthToken == "" {
+		bindHost = ""
+	}
+	rootHandler := authorityMiddleware(requestLimitMiddleware(authMiddleware(mcpDeadlineMiddleware(mcpAvailabilityMiddleware(mux, s.cfg.Driver)), s.cfg.AuthToken)), bindHost, port, s.cfg.PublicOrigin)
 
 	s.mu.Lock()
 	s.httpServer = &http.Server{
@@ -228,13 +245,84 @@ func requestLimitMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func originMiddleware(next http.Handler) http.Handler {
+func originAuthority(raw string) (scheme, authority string) {
+	if strings.ContainsAny(raw, "?#%") {
+		return "", ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Path != "" || u.Host == "" {
+		return "", ""
+	}
+	defaultPort := "80"
+	switch u.Scheme {
+	case "https":
+		defaultPort = "443"
+	case "http":
+	default:
+		return "", ""
+	}
+	return u.Scheme, canonicalAuthority(u.Host, defaultPort)
+}
+
+func canonicalAuthority(raw, defaultPort string) string {
+	if raw == "" || strings.ContainsAny(raw, "/?#%,@ \\\r\n\t") {
+		return ""
+	}
+	host, port, err := net.SplitHostPort(raw)
+	if err != nil {
+		host, port = raw, defaultPort
+		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+			host = host[1 : len(host)-1]
+			if ip, err := netip.ParseAddr(host); err != nil || !ip.Is6() {
+				return ""
+			}
+		} else if strings.ContainsAny(host, ":[]") {
+			return ""
+		}
+	}
+	if host == "" || strings.ContainsAny(host, "[]") {
+		return ""
+	}
+	number, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || number == 0 {
+		return ""
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		host = ip.String()
+	}
+	return net.JoinHostPort(strings.ToLower(host), strconv.FormatUint(number, 10))
+}
+
+func authorityMiddleware(next http.Handler, bindHost, bindPort, publicOrigin string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
-		if origin != "" {
-			u, err := url.Parse(origin)
-			if err != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) {
+		authority := canonicalAuthority(r.Host, "80")
+		host, port, err := net.SplitHostPort(authority)
+		ip, _ := netip.ParseAddr(host)
+		explicitBind := host == strings.ToLower(bindHost) && !ip.IsUnspecified()
+		if err != nil || port != bindPort || !(host == "localhost" || ip.IsLoopback() || explicitBind) {
+			http.Error(w, "host not allowed", http.StatusForbidden)
+			return
+		}
+
+		origins := r.Header.Values("Origin")
+		if len(origins) != 0 {
+			scheme, origin := originAuthority(origins[0])
+			local := scheme == "http" && origin == authority
+			proxied := scheme == "https" && publicOrigin != "" && origin == publicOrigin
+			if len(origins) != 1 || !(local || proxied) {
 				http.Error(w, "origin not allowed", http.StatusForbidden)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func mcpDeadlineMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/mcp" {
+			if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(mcpWriteTimeout)); err != nil {
+				http.Error(w, "could not configure response deadline", http.StatusInternalServerError)
 				return
 			}
 		}
@@ -255,6 +343,20 @@ func authMiddleware(next http.Handler, token string) http.Handler {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func mcpAvailabilityMiddleware(next http.Handler, driver pairDriver) http.Handler {
+	status, ok := driver.(interface{ MCPUnavailable() bool })
+	if !ok {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if (r.URL.Path == "/mcp" || strings.HasPrefix(r.URL.Path, "/mcp/")) && status.MCPUnavailable() {
+			http.Error(w, "MCP unavailable while store ownership is unverified", http.StatusServiceUnavailable)
+			return
 		}
 		next.ServeHTTP(w, r)
 	})

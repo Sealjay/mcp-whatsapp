@@ -244,6 +244,7 @@ Global flags go **before** the subcommand: `./bin/whatsapp-mcp -store /path/to/s
 
 Environment only:
 
+- `WHATSAPP_MCP_PUBLIC_ORIGIN`: optional exact public HTTPS origin for browser clients behind a reverse proxy, for example `https://whatsapp.example.com`. Requires `-allow-remote` and bearer authentication.
 - `WHATSAPP_MCP_MEDIA_ROOT`: the allowlist root for user-supplied file paths (see [Sending and receiving files](#sending-and-receiving-files)).
 - `WHATSAPP_MCP_TRANSCRIBE_URL`: enables `transcribe_audio`. Base URL of a speech-to-text service that implements the OpenAI-compatible `POST /v1/audio/transcriptions` (a local whisper.cpp or faster-whisper server, LocalAI, or a hosted API). Unset = feature off. Loopback HTTP endpoints are allowed; non-loopback endpoints require HTTPS and explicit opt-in with `WHATSAPP_MCP_TRANSCRIBE_ALLOW_REMOTE=1`. That opt-in sends audio to another service, so use a trusted endpoint. HTTP redirects are refused; configure the final transcription endpoint directly.
   Optional: `WHATSAPP_MCP_TRANSCRIBE_MODEL`, `WHATSAPP_MCP_TRANSCRIBE_LANGUAGE` (ISO 639-1; empty = autodetect), `WHATSAPP_MCP_TRANSCRIBE_TOKEN` (bearer token for the service), `WHATSAPP_MCP_TRANSCRIBE_MAX_SECONDS` (default 600). Ogg/Opus duration is checked before upload; malformed streams are rejected. Other formats rely on the service's duration limit. Transcripts are third-party content and are cached in `messages.db`. The first transcript is reused; changing the model or language affects only messages without a cached transcript.
@@ -255,7 +256,7 @@ WHATSAPP_MCP_TOKEN="$TOKEN" ./bin/whatsapp-mcp serve \
   -addr 127.0.0.1:8765 -allow-remote
 ```
 
-Set `TOKEN` to your secret bearer token. `-allow-remote` activates token authentication even on loopback; without it, the daemon ignores `WHATSAPP_MCP_TOKEN`. The proxy must forward the `Authorization` header. Configure the client to use `https://whatsapp.example.com/mcp` with that bearer token.
+Set `TOKEN` to your secret bearer token. `-allow-remote` activates token authentication even on loopback; without it, the daemon ignores `WHATSAPP_MCP_TOKEN`. The proxy must forward the `Authorization` header and set the upstream `Host` to `127.0.0.1:8765` (or the authority of your configured loopback listener). For a browser client, set `WHATSAPP_MCP_PUBLIC_ORIGIN` and preserve the incoming `Origin` header. Configure the client to use `https://whatsapp.example.com/mcp` with that bearer token.
 
 For an archive or summarisation client, start with the explicit read-only mode:
 
@@ -269,7 +270,7 @@ For an archive or summarisation client, start with the explicit read-only mode:
 
 - **Sending:** `send_file` and `send_audio_message` take a `media_path` under the root.
 - **Receiving:** `download_media` caches to `<store>/<chat_jid>/<hex(message_id)>/<safe_filename>` (checked against the stored size and SHA-256). An optional `output_path` also writes a separate copy under the root. An existing file there is never replaced: the call succeeds without downloading again if that file already holds this media, and fails otherwise.
-- **MCP resource:** `whatsapp://media/{chat_jid}/{message_id}` returns the media bytes over MCP, downloading (and, for expired links, asking your phone to re-upload) when needed. It is available in read-only mode.
+- **MCP resource:** `whatsapp://media/{chat_jid}/{message_id}` returns up to 5 MiB of media bytes over MCP, downloading (and, for expired links, asking your phone to re-upload) when needed. It is available in read-only mode. Use `download_media` with `output_path` for larger files.
 - **Expired media links:** media links from history sync carry a signed expiry and usually fail with HTTP 403 by the time you ask. `download_media` (and reads of the `whatsapp://media/…` resource) then asks the account's own phone to re-upload the file (WhatsApp's media retry receipt, the same request WhatsApp Web sends), waits up to 30 seconds for the answer, and downloads once more. The link is saved only after whatsmeow decrypts the payload and its size and SHA-256 match the cached message. This explicit recovery also works in read-only mode; the request goes only to your own phone, with no notification to the sender or chat. The phone must be online; media it has deleted cannot be recovered. This happens only for the message you asked for, never in bulk.
 
 Paths outside the root, including symlinks that resolve outside it, are rejected. Anything inside the root is readable and writable by the tools, so keep secrets out.
@@ -347,7 +348,8 @@ Common problems:
 - **Device limit reached:** WhatsApp caps linked devices. Remove one from *Settings → Linked Devices* on your phone.
 - **No messages loading:** the initial sync can take several minutes and depends on the phone. Check `get_status`, then use `request_sync` on a chat that has a cached message.
 - **`ffmpeg not found`:** `send_audio_message` needs ffmpeg on `PATH` to convert non-Opus audio. Use `send_file` for raw audio instead.
-- **Reset from `/pair`:** this unlinks the device and leaves `messages.db` in place. It is not a cache rebuild.
+- **Reset from `/pair`:** re-pair the same account to keep its history. To switch accounts, stop the daemon and run it with a fresh `-store` directory. Keep the original directory to return to that account.
+- **Upgrade a populated store:** stop the daemon and verify that the archive belongs to its saved WhatsApp account. Run `whatsapp-mcp -store DIR login -adopt-legacy-store` once, then restart `serve` with the same store. Adoption records your confirmation and exits without connecting. If you cannot establish which account owns the archive, or the saved session is missing, preserve the directory and use a fresh store.
 
 ### Last resort: rebuild the local store
 

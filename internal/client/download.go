@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/sealjay/mcp-whatsapp/internal/security"
 	"go.mau.fi/whatsmeow"
@@ -70,6 +72,9 @@ func (c *Client) DownloadWithMediaRetry(ctx context.Context, messageID, chatJID,
 }
 
 func (c *Client) download(ctx context.Context, messageID, chatJID, outputPath string, mediaRetry bool) DownloadResult {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+
 	// Validate output_path first so a bad path fails the call before any DB
 	// or network work. The existing-file check waits until after we have the
 	// media metadata it verifies against.
@@ -188,7 +193,13 @@ func (c *Client) download(ctx context.Context, messageID, chatJID, outputPath st
 		MediaType:     waMediaType,
 	}
 
-	data, err := c.fetchMedia(ctx, downloader)
+	stage, err := os.CreateTemp(messageDir, ".download-*")
+	if err != nil {
+		return DownloadResult{Success: false, Message: fmt.Sprintf("failed to stage media: %v", err)}
+	}
+	defer os.Remove(stage.Name())
+	defer stage.Close()
+	err = c.fetchMedia(ctx, downloader, stage)
 	var retriedDirectPath string
 	if err != nil && mediaRetry && isExpiredMediaError(err) {
 		// The stored CDN path has expired (typical for history-synced
@@ -201,37 +212,136 @@ func (c *Client) download(ctx context.Context, messageID, chatJID, outputPath st
 		}
 		downloader.DirectPath = newPath
 		retriedDirectPath = newPath
-		data, err = c.fetchMedia(ctx, downloader)
+		err = c.fetchMedia(ctx, downloader, stage)
 	}
 	if err != nil {
 		return DownloadResult{Success: false, Message: fmt.Sprintf("failed to download media: %v", err)}
 	}
 
-	if err := validateMediaPayload(data, fileLength, fileSHA256); err != nil {
+	if err := validateCachedMedia(stage.Name(), fileLength, fileSHA256); err != nil {
 		return DownloadResult{Success: false, Message: fmt.Sprintf("downloaded media failed validation: %v", err)}
+	}
+	if err := ctx.Err(); err != nil {
+		return DownloadResult{Success: false, Message: fmt.Sprintf("download media: %v", err)}
+	}
+	if err := stage.Close(); err != nil {
+		return DownloadResult{Success: false, Message: fmt.Sprintf("failed to close staged media: %v", err)}
+	}
+	if err := os.Rename(stage.Name(), localPath); err != nil {
+		return DownloadResult{Success: false, Message: fmt.Sprintf("failed to save media file: %v", err)}
 	}
 	if retriedDirectPath != "" {
 		if err := c.store.UpdateMediaDirectPath(messageID, chatJID, retriedDirectPath); err != nil {
 			c.log.Warnf("Failed to store re-uploaded media path for message %s: %s", c.redactor.MsgID(messageID), c.redactor.Err(err))
 		}
 	}
-	if err := replaceCacheFile(messageDir, localPath, data); err != nil {
-		return DownloadResult{Success: false, Message: fmt.Sprintf("failed to save media file: %v", err)}
-	}
 
-	c.log.Infof("Successfully downloaded %s media (%d bytes)", mediaType, len(data))
+	c.log.Infof("Successfully downloaded %s media (%d bytes)", mediaType, fileLength)
 	return finalizeDownload(localPath, absPath, resolvedOutput, mediaType, filename)
 }
 
-// fetchMedia downloads and decrypts the payload described by d.
-func (c *Client) fetchMedia(ctx context.Context, d *MediaDownloader) ([]byte, error) {
+// fetchMedia stages verified media without bringing the CDN response into memory.
+func (c *Client) fetchMedia(ctx context.Context, d *MediaDownloader, file *os.File) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	c.mediaOnce.Do(func() { c.mediaSlots = make(chan struct{}, 2) })
+	select {
+	case c.mediaSlots <- struct{}{}:
+		defer func() { <-c.mediaSlots }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := resetMediaStage(file); err != nil {
+		return err
+	}
 	if c.downloadMedia != nil {
-		return c.downloadMedia(ctx, d)
+		data, err := c.downloadMedia(ctx, d)
+		if err != nil {
+			return err
+		}
+		if err := validateMediaPayload(data, d.FileLength, d.FileSHA256); err != nil {
+			return fmt.Errorf("downloaded media failed validation: %w", err)
+		}
+		_, err = file.Write(data)
+		return err
 	}
-	if c.waClient() != nil {
-		return c.waClient().Download(ctx, d)
+	wa := c.waClient()
+	if wa == nil {
+		return errors.New("media downloader is unavailable")
 	}
-	return nil, errors.New("media downloader is unavailable")
+	// CBC adds at most one PKCS#7 block and a 10-byte MAC.
+	ctx = context.WithValue(ctx, mediaFetchKey{}, mediaFetch{file: file, limit: int64(d.FileLength) + 26})
+	return wa.DownloadToFile(ctx, d, file)
+}
+
+type mediaFetchKey struct{}
+
+type mediaFetch struct {
+	file  *os.File
+	limit int64
+}
+
+var errMediaResponseTooLarge = errors.New("media response exceeds the download limit")
+
+func resetMediaStage(file *os.File) error {
+	if err := file.Truncate(0); err != nil {
+		return err
+	}
+	_, err := file.Seek(0, io.SeekStart)
+	return err
+}
+
+type mediaTransport struct{ http.RoundTripper }
+
+func configureMediaDownloads(wa *whatsmeow.Client) {
+	wa.SetMediaHTTPClient(&http.Client{Transport: mediaTransport{http.DefaultTransport}})
+}
+
+func (t mediaTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.RoundTripper.RoundTrip(r)
+	fetch, bounded := r.Context().Value(mediaFetchKey{}).(mediaFetch)
+	if err != nil || !bounded || resp.StatusCode != http.StatusOK {
+		return resp, err
+	}
+	if resp.ContentLength > fetch.limit {
+		_ = resp.Body.Close()
+		// Return as a body error to avoid the HTTP client's network retry wrapper.
+		resp.Body = &boundedMediaBody{ReadCloser: resp.Body, remaining: -1}
+		resp.ContentLength = -1
+		return resp, nil
+	}
+	if err := resetMediaStage(fetch.file); err != nil {
+		_ = resp.Body.Close()
+		return nil, err
+	}
+	resp.Body = &boundedMediaBody{ReadCloser: resp.Body, remaining: fetch.limit}
+	return resp, nil
+}
+
+type boundedMediaBody struct {
+	io.ReadCloser
+	remaining int64
+}
+
+func (b *boundedMediaBody) Read(p []byte) (int, error) {
+	if b.remaining < 0 {
+		return 0, errMediaResponseTooLarge
+	}
+	if b.remaining == 0 && len(p) > 0 {
+		var probe [1]byte
+		n, err := b.ReadCloser.Read(probe[:])
+		if n != 0 {
+			b.remaining = -1
+			return 0, errMediaResponseTooLarge
+		}
+		return 0, err
+	}
+	if int64(len(p)) > b.remaining {
+		p = p[:b.remaining]
+	}
+	n, err := b.ReadCloser.Read(p)
+	b.remaining -= int64(n)
+	return n, err
 }
 
 func validateCachedMedia(path string, fileLength uint64, fileSHA256 []byte) error {
@@ -276,27 +386,6 @@ func validateMediaPayload(data []byte, fileLength uint64, fileSHA256 []byte) err
 		}
 	}
 	return nil
-}
-
-func replaceCacheFile(dir, path string, data []byte) error {
-	tmp, err := os.CreateTemp(dir, ".download-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpPath, path)
 }
 
 // finalizeDownload materialises the cached file at resolvedOutput (if set)

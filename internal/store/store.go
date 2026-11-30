@@ -151,12 +151,7 @@ func Open(dir string) (*Store, error) {
 		return nil, fmt.Errorf("chmod whatsapp.db: %w", err)
 	}
 
-	s := &Store{db: db, whatsmeowDB: waDB, dir: dir}
-	if err := s.RepairOwnNumberChatNames(context.Background()); err != nil {
-		s.Close()
-		return nil, fmt.Errorf("repair own-number chat names: %w", err)
-	}
-	return s, nil
+	return &Store{db: db, whatsmeowDB: waDB, dir: dir}, nil
 }
 
 // DB returns the underlying message database handle (tests only).

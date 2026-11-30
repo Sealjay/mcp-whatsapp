@@ -5,8 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
+	"time"
 
 	"github.com/sealjay/mcp-whatsapp/internal/media"
 	"github.com/sealjay/mcp-whatsapp/internal/store"
@@ -24,6 +24,8 @@ func (c *Client) TranscriptionEnabled() bool { return c.transcribeCfg.Enabled() 
 // hash checks apply), then sent to the configured speech-to-text service. The
 // resulting text is third-party content and must be treated as untrusted.
 func (c *Client) TranscribeAudio(ctx context.Context, messageID, chatJID, language string) (*store.Transcript, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Minute+15*time.Second)
+	defer cancel()
 	if !c.transcribeCfg.Enabled() {
 		return nil, false, transcribe.ErrNotConfigured
 	}
@@ -37,8 +39,13 @@ func (c *Client) TranscribeAudio(ctx context.Context, messageID, chatJID, langua
 	}
 
 	// One transcription at a time: the service is typically CPU-bound.
-	c.transcribeMu.Lock()
-	defer c.transcribeMu.Unlock()
+	c.transcribeOnce.Do(func() { c.transcribeSlots = make(chan struct{}, 1) })
+	select {
+	case c.transcribeSlots <- struct{}{}:
+		defer func() { <-c.transcribeSlots }()
+	case <-ctx.Done():
+		return nil, false, ctx.Err()
+	}
 	// Another call may have finished the same message while we waited.
 	if t, err := c.store.GetTranscript(ctx, messageID, chatJID); err != nil {
 		return nil, false, err
@@ -87,7 +94,7 @@ func (c *Client) TranscribeAudio(ctx context.Context, messageID, chatJID, langua
 // before they are uploaded. Only Ogg/Opus (what WhatsApp voice notes use) can be
 // measured here; other formats are left to the service's own limit.
 func (c *Client) checkAudioDuration(path string) error {
-	data, err := os.ReadFile(path)
+	data, err := transcribe.ReadAudio(path)
 	if err != nil {
 		return fmt.Errorf("read audio: %w", err)
 	}

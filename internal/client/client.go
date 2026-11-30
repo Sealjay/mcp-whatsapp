@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -30,6 +29,7 @@ import (
 
 // Config configures a new Client.
 type Config struct {
+	AdoptLegacyStore bool
 	StoreDir         string             // directory holding messages.db and whatsapp.db
 	Store            *store.Store       // initialized message store
 	Logger           waLog.Logger       // optional; defaults to stderr at INFO
@@ -48,6 +48,9 @@ type Config struct {
 
 // Client wraps a whatsmeow.Client together with the message cache and logger.
 type Client struct {
+	deviceContainer *sqlstore.Container
+	pairMu          sync.Mutex
+	pairErr         error
 	// wa is replaced once by RebindAfterPairing; read it through waClient.
 	// waMu guards wa, handlerID and handlerInstalled.
 	wa               *whatsmeow.Client
@@ -76,9 +79,12 @@ type Client struct {
 	mediaRetryGroupInfo func(context.Context, types.JID) (*types.GroupInfo, error)
 	mediaRetryLIDs      wmstore.LIDStore
 	// Speech-to-text (see transcribe.go). transcribeFn is a test seam.
-	transcribeCfg transcribe.Config
-	transcribeFn  func(ctx context.Context, cfg transcribe.Config, path, language string) (transcribe.Result, error)
-	transcribeMu  sync.Mutex
+	transcribeCfg   transcribe.Config
+	transcribeFn    func(ctx context.Context, cfg transcribe.Config, path, language string) (transcribe.Result, error)
+	transcribeOnce  sync.Once
+	transcribeSlots chan struct{}
+	mediaOnce       sync.Once
+	mediaSlots      chan struct{}
 	// isConnected and waSend are wa's IsConnected and SendMessage, used by
 	// SendReply, SendReaction, polls and contact cards (waSend through the
 	// rate-limited sendMessage); tests replace them.
@@ -93,6 +99,7 @@ func newWAClient(device *wmstore.Device, logger waLog.Logger, redactor *security
 	wa := whatsmeow.NewClient(device, redactingLogger{inner: logger, redactor: redactor})
 	// whatsmeow reads this during sync; configure it before Connect and never toggle it.
 	wa.EmitAppStateEventsOnFullSync = labelsEnabled
+	configureMediaDownloads(wa)
 	return wa
 }
 
@@ -154,19 +161,44 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open whatsmeow sqlstore: %w", err)
 	}
+	keepContainer := false
+	defer func() {
+		if !keepContainer {
+			_ = container.Close()
+		}
+	}()
 	// whatsmeow creates whatsapp.db with the process umask; force 0600
 	// (best-effort — see store.ChmodBestEffort for the network-mount rationale).
 	if err := store.ChmodBestEffort(waPath, 0o600); err != nil {
 		return nil, fmt.Errorf("chmod whatsapp.db: %w", err)
 	}
 
-	device, err := container.GetFirstDevice(ctx)
+	devices, err := container.GetAllDevices(ctx)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			device = container.NewDevice()
-			logger.Infof("Created new device")
-		} else {
-			return nil, fmt.Errorf("get device: %w", err)
+		return nil, fmt.Errorf("list saved WhatsApp sessions: %w", err)
+	}
+	if len(devices) > 1 {
+		return nil, errors.New("this store contains multiple WhatsApp sessions; preserve it and use a fresh -store directory")
+	}
+	if cfg.AdoptLegacyStore && len(devices) != 1 {
+		return nil, errors.New("adopting a legacy store requires exactly one saved WhatsApp session")
+	}
+	var device *wmstore.Device
+	if len(devices) == 1 {
+		device = devices[0]
+	} else {
+		device = container.NewDevice()
+	}
+	account, err := storeAccount(device, len(devices) == 1)
+	if err != nil {
+		return nil, err
+	}
+	if err := cfg.Store.CheckAccount(ctx, account, true, cfg.AdoptLegacyStore); err != nil {
+		return nil, err
+	}
+	if account != "" && !cfg.AdoptLegacyStore {
+		if err := cfg.Store.RepairOwnNumberChatNames(ctx); err != nil {
+			return nil, fmt.Errorf("repair own-number chat names: %w", err)
 		}
 	}
 	if cfg.FullHistory {
@@ -187,6 +219,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	// call: none of them may capture wa, which RebindAfterPairing replaces.
 	c := &Client{
 		wa:               wa,
+		deviceContainer:  container,
 		store:            cfg.Store,
 		log:              logger,
 		allowedMediaRoot: cfg.AllowedMediaRoot,
@@ -196,6 +229,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		status:           ConnectionStatus{State: "disconnected", Since: time.Now().UTC()},
 		transcribeCfg:    transcribe.ConfigFromEnv(),
 	}
+	c.configurePairOwner(ctx)
 	c.isConnected = func() bool { return c.waClient().IsConnected() }
 	c.waSend = func(ctx context.Context, to types.JID, msg *waProto.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		return c.waClient().SendMessage(ctx, to, msg, extra...)
@@ -203,6 +237,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	c.fetchAppState = func(ctx context.Context, name appstate.WAPatchName, fullSync, onlyIfNotSynced bool) error {
 		return c.waClient().FetchAppState(ctx, name, fullSync, onlyIfNotSynced)
 	}
+	keepContainer = true
 	return c, nil
 }
 
@@ -247,13 +282,89 @@ func (c *Client) QRChannel(ctx context.Context) (<-chan whatsmeow.QRChannelItem,
 // attempt while sharing the device store, so its connection teardown cannot
 // affect this Client's connection.
 func (c *Client) NewPairingSession() *Client {
+	device := c.waClient().Store
+	if c.deviceContainer != nil {
+		device = c.deviceContainer.NewDevice()
+	}
 	return &Client{
-		wa:            newWAClient(c.waClient().Store, c.log, c.redactor, c.labelsEnabled),
+		wa:            newWAClient(device, c.log, c.redactor, c.labelsEnabled),
 		store:         c.store,
 		log:           c.log,
 		redactor:      c.redactor,
 		labelsEnabled: c.labelsEnabled,
 	}
+}
+
+// PreparePairingSession ensures a persisted session is never overwritten by a
+// later pairing attempt, including after a failed ownership handoff.
+func (c *Client) PreparePairingSession(ctx context.Context) (*Client, error) {
+	// A remote logout dispatches its event before deleting the saved device.
+	checkCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		devices, err := c.deviceContainer.GetAllDevices(checkCtx)
+		if err != nil {
+			return nil, err
+		}
+		if len(devices) == 0 {
+			break
+		}
+		select {
+		case <-checkCtx.Done():
+			return nil, errors.New("a saved WhatsApp session still exists; restart the daemon before re-pairing")
+		case <-tick.C:
+		}
+	}
+	session := c.NewPairingSession()
+	session.configurePairOwner(ctx)
+	return session, nil
+}
+
+func storeAccount(device *wmstore.Device, required bool) (string, error) {
+	if !required && device.ID == nil {
+		return "", nil
+	}
+	if device.ID == nil || device.ID.User == "" || device.ID.Server != types.DefaultUserServer {
+		return "", errors.New("could not verify the saved WhatsApp account; use a fresh -store directory")
+	}
+	return device.ID.ToNonAD().String(), nil
+}
+
+func (c *Client) configurePairOwner(ctx context.Context) {
+	c.waClient().PrePairCallback = func(jid types.JID, _, _ string) bool {
+		owner, err := storeAccount(&wmstore.Device{ID: &jid}, true)
+		if err == nil {
+			err = c.store.CheckAccount(ctx, owner, false, false)
+		}
+		c.pairMu.Lock()
+		c.pairErr = err
+		c.pairMu.Unlock()
+		return err == nil
+	}
+}
+
+func (c *Client) PairOwnershipError() error {
+	c.pairMu.Lock()
+	defer c.pairMu.Unlock()
+	return c.pairErr
+}
+
+func (c *Client) CommitPairOwner(ctx context.Context) error {
+	account, err := storeAccount(c.waClient().Store, true)
+	if err != nil {
+		return err
+	}
+	return c.store.CheckAccount(ctx, account, true, false)
+}
+
+func (c *Client) AcceptPairing(ctx context.Context, session *Client) error {
+	if err := session.CommitPairOwner(ctx); err != nil {
+		return err
+	}
+	c.rebindDevice(session.waClient().Store)
+	return nil
 }
 
 // RebindAfterPairing replaces the underlying whatsmeow client with a fresh one
@@ -266,6 +377,10 @@ func (c *Client) NewPairingSession() *Client {
 // Connect. The old client is disconnected and its event handler removed;
 // StartEventHandler installs the handler on the new client.
 func (c *Client) RebindAfterPairing() {
+	c.rebindDevice(c.waClient().Store)
+}
+
+func (c *Client) rebindDevice(device *wmstore.Device) {
 	c.waMu.Lock()
 	defer c.waMu.Unlock()
 	old := c.wa
@@ -273,7 +388,7 @@ func (c *Client) RebindAfterPairing() {
 	if c.handlerInstalled {
 		old.RemoveEventHandler(c.handlerID)
 	}
-	c.wa = newWAClient(old.Store, c.log, c.redactor, c.labelsEnabled)
+	c.wa = newWAClient(device, c.log, c.redactor, c.labelsEnabled)
 	c.handlerID = 0
 	c.handlerInstalled = false
 }
@@ -332,6 +447,9 @@ func (c *Client) Login(ctx context.Context, qrOut io.Writer) error {
 			return ctx.Err()
 		case evt, ok := <-qrChan:
 			if !ok {
+				if err := c.PairOwnershipError(); err != nil {
+					return err
+				}
 				return errors.New("QR channel closed before pairing completed")
 			}
 			switch evt.Event {
@@ -339,9 +457,7 @@ func (c *Client) Login(ctx context.Context, qrOut io.Writer) error {
 				fmt.Fprintln(qrOut, "\nScan this QR code with your WhatsApp app:")
 				qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, qrOut)
 			case "success":
-				// Give the server a moment to persist the session.
-				time.Sleep(500 * time.Millisecond)
-				return nil
+				return c.CommitPairOwner(ctx)
 			case "timeout":
 				return errors.New("QR code scan timed out")
 			default:
@@ -384,13 +500,14 @@ func (c *Client) PairPhoneLogin(ctx context.Context, phone string, codeOut io.Wr
 			return ctx.Err()
 		case evt, ok := <-qrChan:
 			if !ok {
+				if err := c.PairOwnershipError(); err != nil {
+					return err
+				}
 				return errors.New("QR channel closed before pairing completed")
 			}
 			switch evt.Event {
 			case "success":
-				// Give the server a moment to persist the session.
-				time.Sleep(500 * time.Millisecond)
-				return nil
+				return c.CommitPairOwner(ctx)
 			case "timeout":
 				return errors.New("pairing code entry timed out")
 			case "", "code":

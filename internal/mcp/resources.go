@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -35,7 +34,7 @@ func (s *Server) registerResources() {
 	template := mcp.NewResourceTemplate(
 		mediaURITemplate,
 		"WhatsApp media",
-		mcp.WithTemplateDescription("Read the decrypted bytes of a WhatsApp media message (image, video, audio, document) as a base64-encoded blob. Fetches from WhatsApp's CDN on first read (asking the account's own phone to re-upload media whose link has expired, including in read-only mode; no sender or chat is notified, as with download_media); subsequent reads hit the local cache. Pair with list_messages to discover media message IDs, or call download_media first if you want the JSON summary alongside."),
+		mcp.WithTemplateDescription("Read the decrypted bytes of a WhatsApp media message (image, video, audio, document) as a base64-encoded blob up to 5 MiB. Use download_media with output_path to save larger files. Fetches from WhatsApp's CDN on first read (asking the account's own phone to re-upload media whose link has expired, including in read-only mode; no sender or chat is notified, as with download_media); subsequent reads hit the local cache. Pair with list_messages to discover media message IDs, or call download_media first if you want the JSON summary alongside."),
 	)
 	s.mcp.AddResourceTemplate(template, s.handleMediaResource)
 }
@@ -54,9 +53,9 @@ func (s *Server) handleMediaResource(ctx context.Context, req mcp.ReadResourceRe
 	if !r.Success {
 		return nil, fmt.Errorf("download media for %s/%s: %s", chatJID, messageID, r.Message)
 	}
-	data, err := os.ReadFile(r.Path)
+	data, err := readInlineMediaBytes(r.Path)
 	if err != nil {
-		return nil, fmt.Errorf("read decrypted media at %s: %w", r.Path, err)
+		return nil, fmt.Errorf("read decrypted media: %w", err)
 	}
 	return []mcp.ResourceContents{
 		mcp.BlobResourceContents{

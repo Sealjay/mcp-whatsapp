@@ -155,7 +155,7 @@ func (s *Store) ListMessagesPage(ctx context.Context, params ListMessagesParams)
 	// Expand context: before messages (DESC), the match, after messages (ASC).
 	var expanded []Message
 	for _, m := range result {
-		c, err := s.GetMessageContext(ctx, m.ID, before, after)
+		c, err := s.messageContext(ctx, m, before, after)
 		if err != nil {
 			return nil, "", err
 		}
@@ -299,53 +299,51 @@ func (s *Store) SearchContacts(ctx context.Context, query string) ([]Contact, er
 // GetMessageContext returns the target message together with before/after
 // windows from the same chat.
 func (s *Store) GetMessageContext(ctx context.Context, messageID string, before, after int) (*MessageContext, error) {
-	row := s.db.QueryRowContext(ctx, `
-		SELECT messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.chat_jid, messages.media_type,
-		       messages.edited_at IS NOT NULL, messages.revoked_at
-		FROM messages
-		JOIN chats ON messages.chat_jid = chats.jid
-		WHERE messages.id = ?`, messageID)
-
-	var (
-		ts        time.Time
-		sender    string
-		chatName  sql.NullString
-		content   sql.NullString
-		isFromMe  bool
-		chatJID   string
-		id        string
-		msgChat   string
-		mediaType sql.NullString
-		edited    bool
-		revokedAt sql.NullTime
-	)
-	if err := row.Scan(&ts, &sender, &chatName, &content, &isFromMe, &chatJID, &id, &msgChat, &mediaType, &edited, &revokedAt); err != nil {
-		if err == sql.ErrNoRows {
-			return nil, fmt.Errorf("message with ID %s not found", messageID)
-		}
-		return nil, fmt.Errorf("get message context: %w", err)
-	}
-
-	target := Message{
-		ID:        id,
-		ChatJID:   chatJID,
-		Sender:    sender,
-		Content:   content.String,
-		Timestamp: ts,
-		IsFromMe:  isFromMe,
-		MediaType: mediaType.String,
-		ChatName:  chatName.String,
-		Edited:    edited,
-	}
-	setRevoked(&target, revokedAt)
-	target.IsGroup = strings.HasSuffix(target.ChatJID, "@g.us")
-	target.SenderPhone = s.resolveSenderPhone(target.Sender)
-
-	beforeMsgs, err := s.queryContextWindow(ctx, msgChat, ts, before, false)
+	rows, err := s.db.QueryContext(ctx, "SELECT chat_jid FROM messages WHERE id = ? ORDER BY chat_jid", messageID)
 	if err != nil {
 		return nil, err
 	}
-	afterMsgs, err := s.queryContextWindow(ctx, msgChat, ts, after, true)
+	defer rows.Close()
+	var chats []string
+	for rows.Next() {
+		var chat string
+		if err := rows.Scan(&chat); err != nil {
+			return nil, err
+		}
+		chats = append(chats, chat)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(chats) == 0 {
+		return nil, fmt.Errorf("message with ID %s not found", messageID)
+	}
+	canonical := s.ResolveLIDToJID(chats[0])
+	selected := chats[0]
+	for _, chat := range chats {
+		if s.ResolveLIDToJID(chat) != canonical {
+			return nil, fmt.Errorf("message ID %s is ambiguous across chats; use list_messages with chat_jid", messageID)
+		}
+		if chat == canonical {
+			selected = chat
+		}
+	}
+	row := s.db.QueryRowContext(ctx, "SELECT "+listMessageColumns+`
+		FROM messages JOIN chats ON messages.chat_jid = chats.jid
+		WHERE messages.id = ? AND messages.chat_jid = ?`, messageID, selected)
+	target, err := s.scanListMessageRow(row)
+	if err != nil {
+		return nil, fmt.Errorf("get message context: %w", err)
+	}
+	return s.messageContext(ctx, target, before, after)
+}
+
+func (s *Store) messageContext(ctx context.Context, target Message, before, after int) (*MessageContext, error) {
+	beforeMsgs, err := s.queryContextWindow(ctx, target.ChatJID, target.Timestamp, before, false)
+	if err != nil {
+		return nil, err
+	}
+	afterMsgs, err := s.queryContextWindow(ctx, target.ChatJID, target.Timestamp, after, true)
 	if err != nil {
 		return nil, err
 	}

@@ -3,7 +3,9 @@ package mcp
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -61,14 +63,7 @@ func downloadMediaResult(r client.DownloadResult) (*mcp.CallToolResult, error) {
 // WhatsApp assigns (all photos are named `.jpg` even when the underlying
 // bytes are WebP, and all voice notes are named `.ogg`).
 func readInlineMedia(path, mediaType string) (mcp.Content, bool) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, false
-	}
-	if info.Size() > inlineMediaMaxBytes {
-		return nil, false
-	}
-	data, err := os.ReadFile(path)
+	data, err := readInlineMediaBytes(path)
 	if err != nil {
 		return nil, false
 	}
@@ -81,4 +76,29 @@ func readInlineMedia(path, mediaType string) (mcp.Content, bool) {
 		return mcp.NewAudioContent(encoded, mimeType), true
 	}
 	return nil, false
+}
+
+var errInlineMediaTooLarge = errors.New("media exceeds the 5 MiB inline limit; use download_media with output_path to save it")
+
+func readInlineMediaBytes(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("media is not a regular file")
+	}
+	if info.Size() > inlineMediaMaxBytes {
+		return nil, errInlineMediaTooLarge
+	}
+	data, err := io.ReadAll(io.LimitReader(file, inlineMediaMaxBytes+1))
+	if len(data) > inlineMediaMaxBytes {
+		return nil, errInlineMediaTooLarge
+	}
+	return data, err
 }

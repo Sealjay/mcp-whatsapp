@@ -103,6 +103,27 @@ type Result struct {
 	Duration float64 `json:"duration_seconds,omitempty"`
 }
 
+// ReadAudio reads at most the configured maximum payload plus one byte.
+func ReadAudio(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxAudioBytes {
+		return nil, errors.New("transcription requires a regular audio file of at most 40 MiB")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxAudioBytes+1))
+	if len(data) > maxAudioBytes {
+		return nil, errors.New("transcription audio exceeds 40 MiB")
+	}
+	return data, err
+}
+
 // Transcribe uploads the audio file at path to the service. language overrides
 // the configured default when non-empty.
 func Transcribe(ctx context.Context, cfg Config, path, language string) (Result, error) {
@@ -110,17 +131,13 @@ func Transcribe(ctx context.Context, cfg Config, path, language string) (Result,
 	if err != nil {
 		return Result{}, err
 	}
-	data, err := os.ReadFile(path)
+	data, err := ReadAudio(path)
 	if err != nil {
 		return Result{}, fmt.Errorf("transcription: read audio: %w", err)
 	}
 	if len(data) == 0 {
 		return Result{}, errors.New("transcription: audio file is empty")
 	}
-	if len(data) > maxAudioBytes {
-		return Result{}, fmt.Errorf("transcription: audio is %d MiB; limit is %d MiB", len(data)>>20, maxAudioBytes>>20)
-	}
-
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	fw, err := mw.CreateFormFile("file", filepath.Base(path))

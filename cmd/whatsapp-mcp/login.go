@@ -18,13 +18,18 @@ func runLogin(storeDir string, redactor *security.Redactor, args []string) int {
 	fs.SetOutput(os.Stderr)
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "whatsapp-mcp login: pair this device via QR (or a phone-number pairing code with -phone); writes session to <store>/whatsapp.db. Ctrl-C aborts.")
-		fmt.Fprintln(os.Stderr, "\nUsage: whatsapp-mcp [-store DIR] login [-phone +<international number>] [-full-history]")
+		fmt.Fprintln(os.Stderr, "\nUsage: whatsapp-mcp [-store DIR] login [-phone +<international number>] [-full-history] [-adopt-legacy-store]")
 		fmt.Fprintln(os.Stderr)
 		fs.PrintDefaults()
 	}
+	adoptLegacy := fs.Bool("adopt-legacy-store", false, "confirm this archive belongs to the saved session, record its owner, then exit")
 	phone := fs.String("phone", "", "pair by phone number instead of QR: enter the printed code in WhatsApp (international format, e.g. +919876543210)")
 	fullHistoryFlag := registerFullHistory(fs)
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *adoptLegacy && (*phone != "" || *fullHistoryFlag) {
+		fmt.Fprintln(os.Stderr, "-adopt-legacy-store records ownership of an existing session; run it without pairing flags")
 		return 2
 	}
 	fullHistory, err := resolveFullHistory(fs, *fullHistoryFlag, os.Getenv)
@@ -51,8 +56,9 @@ func runLogin(storeDir string, redactor *security.Redactor, args []string) int {
 	defer st.Close()
 
 	c, err := client.New(ctx, client.Config{
-		StoreDir: storeDir,
-		Store:    st,
+		StoreDir:         storeDir,
+		Store:            st,
+		AdoptLegacyStore: *adoptLegacy,
 		// login flow logs normally to stderr; the QR itself goes to stdout.
 		Logger:      client.NewStderrLogger("Client", "INFO", true),
 		Redactor:    redactor,
@@ -63,6 +69,10 @@ func runLogin(storeDir string, redactor *security.Redactor, args []string) int {
 		return 1
 	}
 	defer c.Disconnect()
+	if *adoptLegacy {
+		fmt.Fprintln(os.Stderr, "Store ownership recorded. You can now run whatsapp-mcp serve.")
+		return 0
+	}
 
 	if *phone != "" {
 		fmt.Fprintln(os.Stderr, "Starting phone-number pairing flow.")

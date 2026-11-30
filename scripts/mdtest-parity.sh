@@ -20,7 +20,8 @@ fi
 methods=(
   SendMessage
   Upload
-  Download
+  DownloadToFile
+  SetMediaHTTPClient
   GetGroupInfo
   BuildHistorySyncRequest
   MarkRead
