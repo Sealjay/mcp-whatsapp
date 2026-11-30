@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS messages (
     file_enc_sha256 BLOB,
     file_length INTEGER,
     poll_options_json TEXT,
+    poll_selection_limit INTEGER,
     edited_at TIMESTAMP,
     revoked_at TIMESTAMP,
     PRIMARY KEY (id, chat_jid),

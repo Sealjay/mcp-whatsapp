@@ -117,32 +117,36 @@ func (c *Client) inferReactionSender(ctx context.Context, chat types.JID, messag
 		return types.EmptyJID, fmt.Errorf("cannot infer reaction participant for group message %q: the cached sender is unknown; pass sender_jid explicitly or refresh the message cache", messageID)
 	}
 
+	participant, err := c.resolveGroupSender(ctx, chat, sender)
+	if err != nil {
+		return types.EmptyJID, fmt.Errorf("cannot infer reaction participant for group message %q: %w; pass sender_jid explicitly or refresh the cached PN/LID mapping", messageID, err)
+	}
+	return participant, nil
+}
+
+func (c *Client) resolveGroupSender(ctx context.Context, chat types.JID, sender string) (types.JID, error) {
 	groupInfo := c.groupInfo
 	wa := c.waClient()
 	if groupInfo == nil && wa != nil {
 		groupInfo = wa.GetGroupInfo
 	}
 	if groupInfo == nil {
-		return types.EmptyJID, errors.New("cannot infer reaction participant: group addressing mode is unavailable; pass sender_jid explicitly")
+		return types.EmptyJID, errors.New("group addressing mode is unavailable")
 	}
 	groupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	info, err := groupInfo(groupCtx, chat)
 	if err != nil {
-		return types.EmptyJID, fmt.Errorf("cannot infer reaction participant: group addressing mode is unavailable: %w; pass sender_jid explicitly", err)
+		return types.EmptyJID, fmt.Errorf("group addressing mode is unavailable: %w", err)
 	}
 	if info == nil || (info.AddressingMode != types.AddressingModeLID && info.AddressingMode != types.AddressingModePN) {
-		return types.EmptyJID, errors.New("cannot infer reaction participant: group addressing mode is unknown; pass sender_jid explicitly")
+		return types.EmptyJID, errors.New("group addressing mode is unknown")
 	}
 	var lids wmstore.LIDStore
 	if wa != nil && wa.Store != nil {
 		lids = wa.Store.LIDs
 	}
-	participant, err := reactionParticipant(ctx, sender, info, lids)
-	if err != nil {
-		return types.EmptyJID, fmt.Errorf("cannot infer reaction participant for group message %q: %w; pass sender_jid explicitly or refresh the cached PN/LID mapping", messageID, err)
-	}
-	return participant, nil
+	return reactionParticipant(ctx, sender, info, lids)
 }
 
 func reactionParticipant(ctx context.Context, sender string, info *types.GroupInfo, lids wmstore.LIDStore) (types.JID, error) {

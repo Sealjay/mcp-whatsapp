@@ -83,13 +83,14 @@ func (c *Client) StartEventHandler() {
 // store-ready Message plus the raw media crypto fields and the full
 // post-LID-resolution sender JID (used for poll-vote keying).
 type normalizedMessage struct {
-	msg           store.Message
-	mediaKey      []byte
-	fileSHA256    []byte
-	fileEncSHA256 []byte
-	fileLength    uint64
-	senderFullJID string // post-LID sender as "user@server"
-	chatJID       string // post-LID-normalised chat JID
+	pollSelectionLimit int
+	msg                store.Message
+	mediaKey           []byte
+	fileSHA256         []byte
+	fileEncSHA256      []byte
+	fileLength         uint64
+	senderFullJID      string // post-LID sender as "user@server"
+	chatJID            string // post-LID-normalised chat JID
 }
 
 // normalizeIncomingMessage resolves sender and chat JIDs (LID → phone),
@@ -457,6 +458,10 @@ func applyPollCreation(nm *normalizedMessage, m *waProto.Message) []string {
 	if nm.msg.Content == "" {
 		nm.msg.Content = "[poll] " + pc.GetName()
 	}
+	nm.pollSelectionLimit = int(pc.GetSelectableOptionsCount())
+	if m.GetPollCreationMessageV3() == pc {
+		nm.pollSelectionLimit = 1
+	}
 	return extractPollOptionNames(pc)
 }
 
@@ -485,7 +490,7 @@ func (c *Client) storeNormalized(ctx context.Context, nm normalizedMessage, poll
 		return err
 	}
 	if len(pollOptions) > 0 {
-		if err := c.store.StorePollMetadata(ctx, nm.msg.ID, nm.msg.ChatJID, pollOptions); err != nil {
+		if err := c.store.StorePollMetadataWithLimit(ctx, nm.msg.ID, nm.msg.ChatJID, pollOptions, nm.pollSelectionLimit); err != nil {
 			return err
 		}
 	}
