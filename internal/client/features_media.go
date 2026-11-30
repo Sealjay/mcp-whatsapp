@@ -113,51 +113,44 @@ func (c *Client) SendPollVote(ctx context.Context, chatJID, pollMessageID string
 		}
 		return SendResult{Success: false, Message: fmt.Sprintf("Error looking up poll: %v", err)}
 	}
-	sender := chat.ToNonAD()
-	if chat.Server == types.GroupServer {
-		if isFromMe {
-			creator = c.waClient().Store.GetJID().User
-		}
-		sender, err = c.resolveGroupSender(ctx, chat, creator)
-	} else if isFromMe {
-		device := c.waClient().Store
-		switch chat.Server {
-		case types.HiddenUserServer:
-			sender = device.GetLID().ToNonAD()
-		case types.DefaultUserServer:
-			sender = device.GetJID().ToNonAD()
-		default:
-			err = errors.New("unsupported poll chat")
-		}
-	} else if chat.Server != types.DefaultUserServer && chat.Server != types.HiddenUserServer {
-		err = errors.New("unsupported poll chat")
-	}
-	if err != nil || sender.IsEmpty() {
-		return SendResult{Message: "Unable to verify the poll author in this chat"}
-	}
-
 	device := c.waClient().Store
-	secret, wireSender, err := device.MsgSecrets.GetMessageSecret(ctx, chat, sender, pollMessageID)
-	if err != nil || len(secret) != 32 || wireSender.IsEmpty() {
-		return SendResult{Message: "Unable to verify the original poll identity"}
+	wireChat, wireSender, err := c.store.PollWireOrigin(ctx, device.GetJID().String(), chat.String(), pollMessageID)
+	if err != nil {
+		return SendResult{Message: "Unable to verify the poll's original chat and author"}
 	}
-	if chat.Server == types.GroupServer {
-		if wireSender != sender {
-			return SendResult{Message: "The poll author does not match the group's current addressing mode"}
+	chat, err = types.ParseJID(wireChat)
+	if err != nil || chat.IsEmpty() {
+		return SendResult{Message: "Unable to verify the poll's original chat"}
+	}
+	sender, err := types.ParseJID(wireSender)
+	if err != nil || sender.IsEmpty() {
+		return SendResult{Message: "Unable to verify the poll author"}
+	}
+	var expected types.JID
+	switch chat.Server {
+	case types.GroupServer:
+		if isFromMe {
+			creator = device.GetJID().User
 		}
-	} else if !isFromMe {
-		chat = wireSender
-	} else if wireSender.Server != chat.Server {
-		if wireSender.Server == types.HiddenUserServer {
-			chat, err = device.LIDs.GetLIDForPN(ctx, chat)
-		} else {
-			chat, err = device.LIDs.GetPNForLID(ctx, chat)
-		}
-		if err != nil || chat.IsEmpty() || chat.Server != wireSender.Server {
-			return SendResult{Message: "Unable to verify the poll's original chat address"}
+		expected, err = c.resolveGroupSender(ctx, chat, creator)
+	case types.HiddenUserServer, types.DefaultUserServer:
+		expected = chat.ToNonAD()
+		if isFromMe {
+			expected = device.GetJID().ToNonAD()
+			if sender.Server == types.HiddenUserServer {
+				expected = device.GetLID().ToNonAD()
+			}
+		} else if sender != expected && sender.Server != expected.Server {
+			if sender.Server == types.HiddenUserServer {
+				expected, err = device.LIDs.GetLIDForPN(ctx, expected)
+			} else if sender.Server == types.DefaultUserServer {
+				expected, err = device.LIDs.GetPNForLID(ctx, expected)
+			}
 		}
 	}
-	sender = wireSender
+	if err != nil || sender != expected || (sender.Server != types.DefaultUserServer && sender.Server != types.HiddenUserServer) {
+		return SendResult{Message: "The recorded poll author does not match the verified chat identity"}
+	}
 
 	msgInfo := &types.MessageInfo{
 		MessageSource: types.MessageSource{

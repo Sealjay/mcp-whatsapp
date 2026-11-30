@@ -25,8 +25,9 @@ import (
 // slice and answered with the IDs SENT-1, SENT-2, ...
 func newOfflinePairedClient(t *testing.T, limiter *ratelimit.Limiter) (*Client, *[]sentMessage) {
 	t.Helper()
+	dir := t.TempDir()
 	container, err := sqlstore.New(context.Background(), "sqlite3",
-		"file:"+filepath.Join(t.TempDir(), "whatsapp.db")+"?_foreign_keys=on", waLog.Noop)
+		"file:"+filepath.Join(dir, "whatsapp.db")+"?_foreign_keys=on", waLog.Noop)
 	if err != nil {
 		t.Fatalf("sqlstore.New: %v", err)
 	}
@@ -39,7 +40,12 @@ func newOfflinePairedClient(t *testing.T, limiter *ratelimit.Limiter) (*Client, 
 	device.LIDs = container.LIDMap
 	device.Initialized = true
 
-	c := newClientWithStore(t, newTestStoreWithLIDMap(t, nil))
+	s, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	c := newClientWithStore(t, s)
 	c.wa = whatsmeow.NewClient(device, NewStderrLogger("test", "ERROR", false))
 	c.limiter = limiter
 	c.isConnected = func() bool { return true }
@@ -504,5 +510,77 @@ func TestSendContactCard_GoesThroughRateLimiter(t *testing.T) {
 	})
 	if got := (*sent)[0].msg.GetContactMessage().GetDisplayName(); got != "Alex Example" {
 		t.Errorf("contact card display name = %q, want %q", got, "Alex Example")
+	}
+}
+
+func TestSendPollVoteUsesVerifiedLIDWireIdentity(t *testing.T) {
+	ctx := context.Background()
+	peerPN := types.NewJID("447700000001", types.DefaultUserServer)
+	peerLID := types.NewJID("99887766", types.HiddenUserServer)
+	group := types.NewJID("120363025246125486", types.GroupServer)
+
+	for _, tc := range []struct {
+		name                    string
+		requested, wire, cached types.JID
+		wantParticipant         string
+	}{
+		{name: "direct LID", requested: peerLID, wire: peerLID, cached: peerPN},
+		{name: "direct phone alias", requested: peerPN, wire: peerLID, cached: peerPN},
+		{name: "LID group", requested: group, wire: group, cached: group, wantParticipant: peerLID.String()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, sent := newOfflinePairedClient(t, nil)
+			device := c.waClient().Store
+			device.LID = types.NewJID("99887777", types.HiddenUserServer)
+			device.Account = &waAdv.ADVSignedDeviceIdentity{
+				Details:             []byte{},
+				AccountSignature:    make([]byte, 64),
+				AccountSignatureKey: make([]byte, 32),
+				DeviceSignature:     make([]byte, 64),
+			}
+			if err := device.Save(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := device.LIDs.PutLIDMapping(ctx, peerLID, peerPN); err != nil {
+				t.Fatal(err)
+			}
+			c.groupInfo = func(_ context.Context, jid types.JID) (*types.GroupInfo, error) {
+				return &types.GroupInfo{JID: jid, AddressingMode: types.AddressingModeLID}, nil
+			}
+			const pollID = "POLL-LID"
+			seedReactionMessage(t, c, pollID, tc.cached.String(), peerPN.User, false)
+			if err := c.store.StorePollMetadata(ctx, pollID, tc.cached.String(), []string{"Yes", "No"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := device.MsgSecrets.PutMessageSecret(ctx, tc.wire, peerLID, pollID, make([]byte, 32)); err != nil {
+				t.Fatal(err)
+			}
+
+			res := c.SendPollVote(ctx, tc.requested.String(), pollID, []string{"Yes"})
+			if !res.Success || len(*sent) != 1 {
+				t.Fatalf("vote not dispatched exactly once: %+v, sent %d", res, len(*sent))
+			}
+			delivery := (*sent)[0]
+			key := delivery.msg.GetPollUpdateMessage().GetPollCreationMessageKey()
+			if key == nil || delivery.to != tc.wire || key.GetRemoteJID() != tc.wire.String() ||
+				key.GetParticipant() != tc.wantParticipant || key.GetFromMe() {
+				t.Fatalf("wrong wire identity: target %s, key %v", delivery.to, key)
+			}
+			results, err := c.GetPollResults(ctx, tc.cached.String(), pollID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if results.Tally["Yes"] != 1 {
+				t.Fatalf("cached tally = %v, want Yes=1", results.Tally)
+			}
+			if tc.requested == peerPN {
+				if err := device.MsgSecrets.PutMessageSecret(ctx, peerPN, peerPN, pollID, make([]byte, 32)); err != nil {
+					t.Fatal(err)
+				}
+				if res := c.SendPollVote(ctx, tc.requested.String(), pollID, []string{"No"}); res.Success || len(*sent) != 1 {
+					t.Fatalf("vote with conflicting stored identity was dispatched: %+v, sent %d", res, len(*sent))
+				}
+			}
+		})
 	}
 }
