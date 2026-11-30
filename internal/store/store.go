@@ -486,7 +486,13 @@ func migrateSchema(db *sql.DB) error {
 	if err := rekeyDevicePollVoters(db); err != nil {
 		return err
 	}
-	return normalizeStoredTimestampPrecision(db)
+	if err := normalizeStoredTimestampPrecision(db); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages(chat_jid, timestamp DESC, id DESC)`); err != nil {
+		return fmt.Errorf("create chat message index: %w", err)
+	}
+	return nil
 }
 
 func utcTimestampText(t time.Time) string {
@@ -719,20 +725,26 @@ func normalizeStoredTimestampPrecision(db *sql.DB) error {
 		args := []any{}
 		if u.timestamp.Valid {
 			if t, ok := parseStoredTimestamp(u.timestamp.String); ok {
-				set = append(set, "timestamp=?")
-				args = append(args, utcTimestampText(t))
+				if normalized := utcTimestampText(t); normalized != u.timestamp.String {
+					set = append(set, "timestamp=?")
+					args = append(args, normalized)
+				}
 			}
 		}
 		if u.editedAt.Valid {
 			if t, ok := parseStoredTimestamp(u.editedAt.String); ok {
-				set = append(set, "edited_at=?")
-				args = append(args, utcTimestampText(t))
+				if normalized := utcTimestampText(t); normalized != u.editedAt.String {
+					set = append(set, "edited_at=?")
+					args = append(args, normalized)
+				}
 			}
 		}
 		if u.revokedAt.Valid {
 			if t, ok := parseStoredTimestamp(u.revokedAt.String); ok {
-				set = append(set, "revoked_at=?")
-				args = append(args, utcTimestampText(t))
+				if normalized := utcTimestampText(t); normalized != u.revokedAt.String {
+					set = append(set, "revoked_at=?")
+					args = append(args, normalized)
+				}
 			}
 		}
 		if len(set) == 0 {

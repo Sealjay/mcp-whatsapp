@@ -519,7 +519,7 @@ func chatSelectSQL(alias string, includeLastMessage bool) string {
 		AND latest_msg.rowid = (
 			SELECT rowid FROM messages
 			WHERE chat_jid = %s.jid
-			ORDER BY timestamp DESC LIMIT 1
+			ORDER BY timestamp DESC, id DESC LIMIT 1
 		)`, alias, alias, alias, from, alias, alias)
 }
 
