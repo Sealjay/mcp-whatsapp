@@ -43,12 +43,15 @@ func TestChatMessageIndexAndPreviewOrder(t *testing.T) {
 		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
 			t.Fatal(err)
 		}
-		used = used || strings.Contains(detail, "USING COVERING INDEX idx_messages_chat_ts")
+		used = used || strings.Contains(detail, "INDEX idx_messages_chat_ts")
+		if strings.Contains(detail, "TEMP B-TREE FOR ORDER BY") {
+			t.Fatalf("chat preview should use index ordering: %s", detail)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
 	if !used {
-		t.Fatal("chat preview should use the covering message index")
+		t.Fatal("chat preview should use the per-chat message index")
 	}
 }

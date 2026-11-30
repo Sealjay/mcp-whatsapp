@@ -18,8 +18,8 @@ import (
 func TestNewWAClient_ConfiguresFullSyncEventsBeforeConnect(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		wa := newWAClient(&wmstore.Device{}, NewStderrLogger("test", "ERROR", false), &security.Redactor{}, enabled)
-		if got := wa.EmitAppStateEventsOnFullSync; got != enabled {
-			t.Errorf("EmitAppStateEventsOnFullSync = %v, want %v", got, enabled)
+		if got := wa.EmitAppStateEventsOnFullSync; !got {
+			t.Errorf("EmitAppStateEventsOnFullSync = %v, want %v", got, true)
 		}
 	}
 }

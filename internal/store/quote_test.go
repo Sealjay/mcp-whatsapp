@@ -441,3 +441,32 @@ func TestFormatMessage_Quote(t *testing.T) {
 		t.Errorf("cross-chat quote without text = %q", got)
 	}
 }
+
+func TestQuoteHiddenAfterParentDeletedForMe(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	const parentID = "optional-parent"
+	const replyID = "reply-to-hidden"
+	const excerpt = "copied text"
+	mustStore(t, s, reply(replyID, aliceChat, parentID, aliceChat, aliceChat, excerpt))
+	before, err := s.GetMessageContext(ctx, replyID, 1, 1)
+	if err != nil || before.Message.QuotedText != excerpt {
+		t.Fatalf("pre-delete quote = %+v, %v", before, err)
+	}
+	if _, err := s.MarkDeletedForMe(ctx, aliceChat, parentID, quoteTS); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.GetMessageContext(ctx, replyID, 1, 1)
+	if err != nil || after.QuotedMessage != nil || after.Message.QuotedText != "" || after.Message.QuotedMessageID != "" {
+		t.Fatalf("delete leaked quote: %+v, %v", after, err)
+	}
+	messages, err := s.ListMessages(ctx, ListMessagesParams{ChatJID: aliceChat, Query: "a reply"})
+	if err != nil || len(messages) != 1 || messages[0].QuotedText != "" || messages[0].QuotedMessageID != "" {
+		t.Fatalf("list exposed quote: %+v, %v", messages, err)
+	}
+	mustStore(t, s, Message{ID: parentID, ChatJID: aliceChat, Sender: "447700000001", Content: excerpt, Timestamp: quoteTS})
+	after, err = s.GetMessageContext(ctx, replyID, 1, 1)
+	if err != nil || after.QuotedMessage != nil || after.Message.QuotedText != "" {
+		t.Fatalf("late history resurrected quote: %+v, %v", after, err)
+	}
+}

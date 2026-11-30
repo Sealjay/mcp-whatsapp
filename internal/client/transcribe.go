@@ -32,6 +32,9 @@ func (c *Client) TranscribeAudio(ctx context.Context, messageID, chatJID, langua
 	if strings.TrimSpace(messageID) == "" || strings.TrimSpace(chatJID) == "" {
 		return nil, false, errors.New("message_id and chat_jid are required")
 	}
+	if err := c.refuseDeletedForMe(ctx, messageID, chatJID); err != nil {
+		return nil, false, err
+	}
 	if t, err := c.store.GetTranscript(ctx, messageID, chatJID); err != nil {
 		return nil, false, err
 	} else if t != nil {
@@ -45,6 +48,9 @@ func (c *Client) TranscribeAudio(ctx context.Context, messageID, chatJID, langua
 		defer func() { <-c.transcribeSlots }()
 	case <-ctx.Done():
 		return nil, false, ctx.Err()
+	}
+	if err := c.refuseDeletedForMe(ctx, messageID, chatJID); err != nil {
+		return nil, false, err
 	}
 	// Another call may have finished the same message while we waited.
 	if t, err := c.store.GetTranscript(ctx, messageID, chatJID); err != nil {
@@ -68,6 +74,9 @@ func (c *Client) TranscribeAudio(ctx context.Context, messageID, chatJID, langua
 	if fn == nil {
 		fn = transcribe.Transcribe
 	}
+	if err := c.refuseDeletedForMe(ctx, messageID, chatJID); err != nil {
+		return nil, false, err
+	}
 	res, err := fn(ctx, c.transcribeCfg, dl.Path, language)
 	if err != nil {
 		return nil, false, err
@@ -81,6 +90,9 @@ func (c *Client) TranscribeAudio(ctx context.Context, messageID, chatJID, langua
 		Duration:  res.Duration,
 	}
 	if err := c.store.PutTranscript(ctx, t); err != nil {
+		return nil, false, err
+	}
+	if err := c.refuseDeletedForMe(ctx, messageID, chatJID); err != nil {
 		return nil, false, err
 	}
 	stored, err := c.store.GetTranscript(ctx, messageID, chatJID)

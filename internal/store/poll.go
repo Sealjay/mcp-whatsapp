@@ -169,6 +169,11 @@ func (s *Store) GetPollResults(ctx context.Context, pollMessageID, pollChatJID s
 	if err != nil {
 		return nil, nil, err
 	}
+	if hidden, err := s.IsDeletedForMe(ctx, pollMessageID, pollChatJID); err != nil {
+		return nil, nil, err
+	} else if hidden {
+		return nil, nil, ErrDeletedForMe
+	}
 	opts, err := s.GetPollOptions(ctx, pollMessageID, pollChatJID)
 	if err != nil {
 		return nil, nil, err
@@ -275,8 +280,11 @@ func (s *Store) QueuePendingPollVote(ctx context.Context, vote PendingPollVote) 
 	return &vote, evicted, nil
 }
 
-// pollChatAlias only trusts the local PN/LID map. Unknown mappings are distinct
-// from database failures, which must not acknowledge pending work.
+// pollChatAlias returns the other address of a phone-number or LID JID (the LID
+// of a phone number, or the phone number of a LID). It only trusts the local
+// PN/LID map: an unknown mapping is sql.ErrNoRows, which is distinct from a
+// database failure (that must not acknowledge pending poll votes, for
+// example). Groups and other servers have no alias.
 func (s *Store) pollChatAlias(ctx context.Context, chat string) (string, error) {
 	jid, err := types.ParseJID(chat)
 	if err != nil {

@@ -12,10 +12,16 @@ import (
 	"time"
 )
 
-// listMessageColumns is the 14-column projection shared by ListMessages,
+// listMessageColumns is the 15-column projection shared by ListMessages,
 // GetMessageContext and queryContextWindow.
 const listMessageColumns = "messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.media_type, messages.edited_at IS NOT NULL, messages.revoked_at, " +
-	"messages.quoted_message_id, messages.quoted_chat_jid, messages.quoted_sender_jid, messages.quoted_text"
+	"messages.quoted_message_id, messages.quoted_chat_jid, messages.quoted_sender_jid, messages.quoted_text" + `, EXISTS (
+ SELECT 1 FROM deleted_for_me AS d WHERE d.message_id = messages.quoted_message_id AND (
+  d.chat_jid IN (messages.chat_jid, messages.quoted_chat_jid) OR
+  (substr(d.chat_jid, -4) = '@lid' AND '@s.whatsapp.net' IN (substr(messages.chat_jid, -15), substr(messages.quoted_chat_jid, -15))) OR
+  (substr(d.chat_jid, -15) = '@s.whatsapp.net' AND '@lid' IN (substr(messages.chat_jid, -4), substr(messages.quoted_chat_jid, -4)))
+ )
+)`
 
 // ListMessagesParams holds the filters accepted by ListMessages and
 // ListMessagesPage. Zero values mean "unset" except for Limit, which defaults
@@ -60,7 +66,7 @@ func (s *Store) ListMessagesPage(ctx context.Context, params ListMessagesParams)
 	}
 
 	var (
-		whereClauses []string
+		whereClauses = []string{visibleMessage}
 		args         []any
 	)
 
@@ -304,7 +310,7 @@ func (s *Store) SearchContacts(ctx context.Context, query string) ([]Contact, er
 // not globally, so an ID cached in more than one conversation is an error
 // rather than an arbitrary pick.
 func (s *Store) GetMessageContext(ctx context.Context, messageID string, before, after int) (*MessageContext, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT chat_jid FROM messages WHERE id = ? ORDER BY chat_jid", messageID)
+	rows, err := s.db.QueryContext(ctx, "SELECT chat_jid FROM messages WHERE id = ? AND "+visibleMessage+" ORDER BY chat_jid", messageID)
 	if err != nil {
 		return nil, err
 	}
@@ -335,7 +341,7 @@ func (s *Store) GetMessageContext(ctx context.Context, messageID string, before,
 	}
 	row := s.db.QueryRowContext(ctx, "SELECT "+listMessageColumns+`
 		FROM messages JOIN chats ON messages.chat_jid = chats.jid
-		WHERE messages.id = ? AND messages.chat_jid = ?`, messageID, selected)
+		WHERE messages.id = ? AND messages.chat_jid = ? AND `+visibleMessage, messageID, selected)
 	target, err := s.scanListMessageRow(row)
 	if err != nil {
 		return nil, fmt.Errorf("get message context: %w", err)
@@ -378,7 +384,7 @@ func (s *Store) messageInChat(ctx context.Context, messageID, chatJID string) (*
 		SELECT `+listMessageColumns+`
 		FROM messages
 		JOIN chats ON messages.chat_jid = chats.jid
-		WHERE messages.id = ? AND messages.chat_jid = ?`, messageID, chatJID)
+		WHERE messages.id = ? AND messages.chat_jid = ? AND `+visibleMessage, messageID, chatJID)
 	m, err := s.scanListMessageRow(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -471,7 +477,7 @@ func (s *Store) queryContextWindow(ctx context.Context, chatJID string, anchor t
 		SELECT `+listMessageColumns+`
 		FROM messages
 		JOIN chats ON messages.chat_jid = chats.jid
-		WHERE messages.chat_jid = ? AND messages.timestamp %s ?
+		WHERE messages.chat_jid = ? AND messages.timestamp %s ? AND `+visibleMessage+`
 		ORDER BY messages.timestamp %s, messages.id %s
 		LIMIT ?`, op, order, order)
 
@@ -492,7 +498,7 @@ func (s *Store) queryContextWindow(ctx context.Context, chatJID string, anchor t
 	return out, rows.Err()
 }
 
-// scanListMessageRow scans the 14-column projection used by list_messages,
+// scanListMessageRow scans the 15-column projection used by list_messages,
 // get_message_context and the context window queries.
 func (s *Store) scanListMessageRow(row interface {
 	Scan(dest ...any) error
@@ -512,10 +518,14 @@ func (s *Store) scanListMessageRow(row interface {
 		quotedChat   sql.NullString
 		quotedSender sql.NullString
 		quotedText   sql.NullString
+		quotedHidden bool
 	)
 	if err := row.Scan(&ts, &sender, &chatName, &content, &isFromMe, &chatJID, &id, &mediaType, &edited, &revokedAt,
-		&quotedID, &quotedChat, &quotedSender, &quotedText); err != nil {
+		&quotedID, &quotedChat, &quotedSender, &quotedText, &quotedHidden); err != nil {
 		return Message{}, err
+	}
+	if quotedHidden {
+		quotedID, quotedChat, quotedSender, quotedText = sql.NullString{}, sql.NullString{}, sql.NullString{}, sql.NullString{}
 	}
 	m := Message{
 		ID:              id,
@@ -556,7 +566,8 @@ func (s *Store) resolveSenderPhone(sender string) string {
 // chatSelectSQL returns the shared 8-column chat projection (jid, name,
 // last_message_time, plus the latest message's content/sender/is_from_me and
 // edit/revoke markers when includeLastMessage) used by both ListChats and
-// GetChat. alias
+// GetChat. The latest message is the newest one not deleted for me; the chat's
+// last_message_time (and so the last_active ordering) is left as it was. alias
 // qualifies the chat column references; pass "chats" for an unaliased FROM
 // clause (ListChats) or a short alias like "c" when the caller appends its
 // own WHERE clause on that alias (GetChat).
@@ -590,7 +601,7 @@ func chatSelectSQL(alias string, includeLastMessage bool) string {
 		LEFT JOIN messages AS latest_msg ON %s.jid = latest_msg.chat_jid
 		AND latest_msg.rowid = (
 			SELECT rowid FROM messages
-			WHERE chat_jid = %s.jid
+			WHERE chat_jid = %s.jid AND `+visibleMessage+`
 			ORDER BY timestamp DESC, id DESC LIMIT 1
 		)`, alias, alias, alias, from, alias, alias)
 }
