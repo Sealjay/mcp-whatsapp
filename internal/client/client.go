@@ -51,7 +51,7 @@ type Client struct {
 	deviceContainer *sqlstore.Container
 	pairMu          sync.Mutex
 	pairErr         error
-	// wa is replaced once by RebindAfterPairing; read it through waClient.
+	// wa can change at pairing handoff; read it through waClient.
 	// waMu guards wa, handlerID and handlerInstalled.
 	wa               *whatsmeow.Client
 	waMu             sync.RWMutex
@@ -364,7 +364,9 @@ func (c *Client) AcceptPairing(ctx context.Context, session *Client) error {
 	if err := session.CommitPairOwner(ctx); err != nil {
 		return err
 	}
-	c.rebindDevice(session.waClient().Store)
+	// The SDK sets its pairing flag on the original client and uses that
+	// same instance for the 515 reconnect and companion bootstrap.
+	c.replaceWAClient(session.waClient())
 	return nil
 }
 
@@ -382,16 +384,23 @@ func (c *Client) RebindAfterPairing() {
 }
 
 func (c *Client) rebindDevice(device *wmstore.Device) {
+	c.replaceWAClient(newWAClient(device, c.log, c.redactor, c.labelsEnabled))
+}
+
+func (c *Client) replaceWAClient(next *whatsmeow.Client) {
 	c.waMu.Lock()
-	defer c.waMu.Unlock()
 	old := c.wa
-	old.Disconnect()
-	if c.handlerInstalled {
-		old.RemoveEventHandler(c.handlerID)
-	}
-	c.wa = newWAClient(device, c.log, c.redactor, c.labelsEnabled)
+	handlerID, installed := c.handlerID, c.handlerInstalled
+	c.wa = next
 	c.handlerID = 0
 	c.handlerInstalled = false
+	c.waMu.Unlock()
+	if old != nil && old != next {
+		old.Disconnect()
+		if installed {
+			old.RemoveEventHandler(handlerID)
+		}
+	}
 }
 
 // Logout drops the currently paired device from WhatsApp's server and clears

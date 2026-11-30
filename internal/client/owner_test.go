@@ -42,4 +42,18 @@ func TestPairingSessionChecksRecordedAccount(t *testing.T) {
 	if callback(otherAccount, "", "") || !errors.Is(session.PairOwnershipError(), store.ErrStoreOwnerMismatch) {
 		t.Fatalf("different account: %v", session.PairOwnershipError())
 	}
+	bootstrap := c.waClient()
+	sdkCandidate := session.waClient()
+	sdkCandidate.Store.ID = &otherAccount
+	if err := c.AcceptPairing(ctx, session); !errors.Is(err, store.ErrStoreOwnerMismatch) || c.waClient() != bootstrap {
+		t.Fatalf("ownership failure replaced bootstrap client: %v", err)
+	}
+	sdkCandidate.Store.ID = &sameAccount
+	if err := c.AcceptPairing(ctx, session); err != nil {
+		t.Fatalf("adopt same-account pairing: %v", err)
+	}
+	if c.waClient() != sdkCandidate {
+		t.Fatal("handoff must retain the exact paired SDK client")
+	}
+
 }

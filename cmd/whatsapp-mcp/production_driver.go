@@ -28,15 +28,14 @@ type pairingAttempt struct {
 type productionDriver struct {
 	c                 *client.Client
 	newPairingSession func() pairingSession
-	// rebindAfterPairing gives the main client a whatsmeow client that knows
-	// the device is paired; it runs after a pairing success and before
-	// onSuccess connects the main client (issue #127).
-	rebindAfterPairing func()
+	acceptPairing     func(context.Context, pairingSession) error
 
 	pairingMu        sync.Mutex
 	activePairing    *pairingAttempt
+	adoptedPairing   *pairingAttempt
 	pairingError     error
 	ownershipBlocked bool
+	stopped          bool
 }
 
 func newProductionDriver(c *client.Client) *productionDriver {
@@ -45,7 +44,10 @@ func newProductionDriver(c *client.Client) *productionDriver {
 
 func (p *productionDriver) IsLoggedIn() bool { return p.c.IsLoggedIn() }
 
-func (p *productionDriver) IsConnected() bool { return p.c.IsConnected() }
+func (p *productionDriver) IsConnected() bool {
+	wa := p.c.WA()
+	return wa != nil && wa.IsConnected() && wa.IsLoggedIn()
+}
 
 func (p *productionDriver) StartPairing(ctx context.Context, onQR func(string), onSuccess func(), onExpired func()) error {
 	if p.MCPUnavailable() {
@@ -68,14 +70,24 @@ func (p *productionDriver) StartPairing(ctx context.Context, onQR func(string), 
 	attemptCtx, cancel := context.WithCancel(ctx)
 	attempt := &pairingAttempt{session: session, cancel: cancel}
 	p.pairingMu.Lock()
+	if p.stopped || attemptCtx.Err() != nil || p.activePairing != nil {
+		p.pairingMu.Unlock()
+		cancel()
+		return errors.New("pairing session cannot start")
+	}
+	previous := p.adoptedPairing
+	p.adoptedPairing = nil
 	p.activePairing = attempt
 	p.pairingError = nil
 	p.pairingMu.Unlock()
 
-	if p.c != nil {
-		if p.c.IsConnected() {
-			p.c.Disconnect()
-		}
+	// PreparePairingSession waits for the upstream logout to delete the old
+	// session before its context can be cancelled here.
+	if previous != nil {
+		previous.cancel()
+		previous.session.Disconnect()
+	} else if p.c != nil && p.c.IsConnected() {
+		p.c.Disconnect()
 	}
 	qrCh, err := session.QRChannel(attemptCtx)
 	if err != nil {
@@ -84,15 +96,19 @@ func (p *productionDriver) StartPairing(ctx context.Context, onQR func(string), 
 		return err
 	}
 	go func() {
-		defer cancel()
+		adopted := false
+		defer func() {
+			if !adopted {
+				cancel()
+			}
+		}()
 		terminalEvent := ""
 		for {
 			select {
 			case <-attemptCtx.Done():
-				if ctx.Err() != nil {
+				if p.clearPairingAttempt(attempt) {
 					session.Disconnect()
 				}
-				p.clearPairingAttempt(attempt)
 				return
 			case item, ok := <-qrCh:
 				if !ok {
@@ -103,11 +119,16 @@ func (p *productionDriver) StartPairing(ctx context.Context, onQR func(string), 
 					if terminalEvent != "" && terminalEvent != whatsmeow.QRChannelTimeout.Event {
 						session.Disconnect()
 					}
-					if candidate, ok := session.(*client.Client); ok && candidate.PairOwnershipError() != nil {
-						p.setPairingError(candidate.PairOwnershipError())
+					p.pairingMu.Lock()
+					current := p.activePairing == attempt
+					if current {
+						p.activePairing = nil
+						if candidate, ok := session.(*client.Client); ok {
+							p.pairingError = candidate.PairOwnershipError()
+						}
 					}
-					p.clearPairingAttempt(attempt)
-					if onExpired != nil {
+					p.pairingMu.Unlock()
+					if current && onExpired != nil {
 						onExpired()
 					}
 					return
@@ -118,19 +139,21 @@ func (p *productionDriver) StartPairing(ctx context.Context, onQR func(string), 
 						onQR(item.Code)
 					}
 				case "success":
-					session.Disconnect()
-					p.clearPairingAttempt(attempt)
-					if candidate, ok := session.(*client.Client); ok {
-						if err := p.c.AcceptPairing(ctx, candidate); err != nil {
-							p.blockOwnershipHandoff()
-							if onExpired != nil {
-								onExpired()
-							}
-							return
+					current, err := p.adoptPairingAttempt(attemptCtx, attempt)
+					if !current {
+						if p.clearPairingAttempt(attempt) {
+							session.Disconnect()
 						}
-					} else if p.rebindAfterPairing != nil {
-						p.rebindAfterPairing()
+						return
 					}
+					if err != nil {
+						session.Disconnect()
+						if onExpired != nil {
+							onExpired()
+						}
+						return
+					}
+					adopted = true
 					if onSuccess != nil {
 						onSuccess()
 					}
@@ -151,11 +174,51 @@ func (p *productionDriver) StartPairing(ctx context.Context, onQR func(string), 
 	return nil
 }
 
+func (p *productionDriver) adoptPairingAttempt(ctx context.Context, attempt *pairingAttempt) (bool, error) {
+	p.pairingMu.Lock()
+	defer p.pairingMu.Unlock()
+	if p.activePairing != attempt || p.stopped || ctx.Err() != nil {
+		return false, nil
+	}
+	var err error
+	if p.acceptPairing != nil {
+		err = p.acceptPairing(ctx, attempt.session)
+	} else if candidate, ok := attempt.session.(*client.Client); ok {
+		err = p.c.AcceptPairing(ctx, candidate)
+	}
+	p.activePairing = nil
+	if err != nil {
+		p.ownershipBlocked = true
+		p.pairingError = errors.New("could not verify store ownership; restart the daemon to recheck the saved session")
+		return true, err
+	}
+	p.adoptedPairing = attempt
+	return true, nil
+}
+
 func (p *productionDriver) Connect(ctx context.Context, onLoggedOut func()) error {
-	p.c.StartEventHandler()
-	p.c.AddLoggedOutHandler(func(_ *events.LoggedOut) { onLoggedOut() })
-	if p.c.IsConnected() {
-		// The client is already connected; the handlers are now installed.
+	p.pairingMu.Lock()
+	adopted, stopped := p.adoptedPairing != nil, p.stopped
+	p.pairingMu.Unlock()
+	if stopped || ctx.Err() != nil {
+		return context.Canceled
+	}
+	if p.c != nil {
+		wa := p.c.WA()
+		p.c.AddLoggedOutHandler(func(_ *events.LoggedOut) {
+			// SDK dispatch holds its handler lock, and beginning another
+			// attempt can eventually detach this handler.
+			go func() {
+				if p.c.WA() == wa && ctx.Err() == nil && onLoggedOut != nil {
+					onLoggedOut()
+				}
+			}()
+		})
+		p.c.StartEventHandler()
+	}
+	if adopted {
+		// The SDK handles the pairing stream's 515 reconnect on this same
+		// client. A temporarily closed socket here is expected.
 		return nil
 	}
 	return p.c.Connect(ctx, client.ConnectOpts{})
@@ -177,24 +240,32 @@ func (p *productionDriver) PairPhone(ctx context.Context, phone string) (string,
 
 func (p *productionDriver) Disconnect() {
 	p.pairingMu.Lock()
-	attempt := p.activePairing
-	p.activePairing = nil
+	p.stopped = true
+	active, adopted := p.activePairing, p.adoptedPairing
+	p.activePairing, p.adoptedPairing = nil, nil
 	p.pairingMu.Unlock()
-	if attempt != nil {
-		attempt.cancel()
-		attempt.session.Disconnect()
+	if active != nil {
+		active.cancel()
+		active.session.Disconnect()
+	}
+	if adopted != nil {
+		adopted.cancel()
 	}
 	if p.c != nil {
 		p.c.Disconnect()
+	} else if adopted != nil {
+		adopted.session.Disconnect()
 	}
 }
 
-func (p *productionDriver) clearPairingAttempt(attempt *pairingAttempt) {
+func (p *productionDriver) clearPairingAttempt(attempt *pairingAttempt) bool {
 	p.pairingMu.Lock()
-	if p.activePairing == attempt {
-		p.activePairing = nil
+	defer p.pairingMu.Unlock()
+	if p.activePairing != attempt {
+		return false
 	}
-	p.pairingMu.Unlock()
+	p.activePairing = nil
+	return true
 }
 
 func (p *productionDriver) PairingError() error {
@@ -207,13 +278,6 @@ func (p *productionDriver) setPairingError(err error) {
 	p.pairingMu.Lock()
 	defer p.pairingMu.Unlock()
 	p.pairingError = err
-}
-
-func (p *productionDriver) blockOwnershipHandoff() {
-	p.pairingMu.Lock()
-	defer p.pairingMu.Unlock()
-	p.ownershipBlocked = true
-	p.pairingError = errors.New("could not verify store ownership; restart the daemon to recheck the saved session")
 }
 
 func (p *productionDriver) MCPUnavailable() bool {
