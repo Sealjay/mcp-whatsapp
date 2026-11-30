@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	wmstore "go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
@@ -241,8 +242,8 @@ func TestDeleteForMe_UnknownOutcomeLeavesTheCache(t *testing.T) {
 	if r.Outcome != DeleteUnknown {
 		t.Fatalf("result = %+v, want unknown", r)
 	}
-	if !strings.Contains(r.Message, "not retried") || !strings.Contains(r.Message, "may or may not") {
-		t.Errorf("message %q should say the outcome is unknown and was not retried", r.Message)
+	if !strings.Contains(r.Message, "did not retry after the error") || !strings.Contains(r.Message, "may or may not") {
+		t.Errorf("message %q should say the outcome is unknown and the tool did not retry", r.Message)
 	}
 	if len(*sent) != 1 {
 		t.Errorf("sent %d patches, want exactly 1 (no retry)", len(*sent))
@@ -254,6 +255,23 @@ func TestDeleteForMe_UnknownOutcomeLeavesTheCache(t *testing.T) {
 	cacheText(t, s, aliceJID, "A-1", aliceJID.User, false)
 	if hiddenForMe(t, s, aliceJID, "A-1") {
 		t.Error("an unconfirmed delete for me left a deletion marker")
+	}
+}
+
+func TestDeleteForMe_AcceptedWithCacheWriteFailure(t *testing.T) {
+	c, s, _, _ := newDeleteForMeClient(t)
+	cacheText(t, s, aliceJID, "A-1", aliceJID.User, false)
+	c.sendAppState = func(context.Context, appstate.PatchInfo) error {
+		// Simulate losing access to the cache after the patch is sent.
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	}
+
+	r := c.DeleteMessageWithScope(context.Background(), aliceJID.String(), "A-1", "", DeleteForMe)
+	if r.Outcome != DeleteSent || !strings.Contains(r.Message, "may still appear in MCP reads") {
+		t.Fatalf("result = %+v, want remote acceptance with a cache failure", r)
 	}
 }
 
@@ -306,6 +324,34 @@ func TestDeleteMessageWithScope_Refusals(t *testing.T) {
 				}
 			},
 			chat: groupJID.String(), id: "G-1", scope: DeleteForMe, want: "addressing mode",
+		},
+		{
+			name: "group info without an addressing mode",
+			setup: func(t *testing.T, c *Client, s *store.Store) {
+				cacheText(t, s, groupJID, "G-1", carolJID.User, false)
+				withGroup(c, "", pnMember(carolJID, carolLID))
+			},
+			chat: groupJID.String(), id: "G-1", scope: DeleteForMe, want: "addressing mode is unknown",
+		},
+		{
+			name: "nil group info",
+			setup: func(t *testing.T, c *Client, s *store.Store) {
+				cacheText(t, s, groupJID, "G-1", carolJID.User, false)
+				c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) { return nil, nil }
+			},
+			chat: groupJID.String(), id: "G-1", scope: DeleteForMe, want: "addressing mode is unknown",
+		},
+		{
+			name: "session replaced during group lookup",
+			setup: func(t *testing.T, c *Client, s *store.Store) {
+				cacheText(t, s, groupJID, "G-1", carolJID.User, false)
+				groupInfo := c.groupInfo
+				c.groupInfo = func(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
+					c.replaceWAClient(whatsmeow.NewClient(&wmstore.Device{}, nil))
+					return groupInfo(ctx, jid)
+				}
+			},
+			chat: groupJID.String(), id: "G-1", scope: DeleteForMe, want: "session changed",
 		},
 		{
 			name: "no LID known for a member of a LID-addressed group",

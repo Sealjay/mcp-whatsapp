@@ -494,6 +494,10 @@ func TestMarkDeletedForMe_FailsClosedBeforeAliasIsKnown(t *testing.T) {
 	if !isHidden(t, s, unknownLID, id) {
 		t.Fatal("pending PN deletion must suppress its possible LID row")
 	}
+	keys, err := s.MessageKeys(ctx, unknownLID, id)
+	if err != nil || len(keys) != 1 || !keys[0].DeletedForMe {
+		t.Fatalf("MessageKeys = %+v, %v; want one hidden row", keys, err)
+	}
 	msgs, err := s.ListMessages(ctx, ListMessagesParams{Query: "late alias"})
 	if err != nil || len(msgs) != 0 {
 		t.Fatalf("query exposed pending deletion: %v, %v", msgs, err)

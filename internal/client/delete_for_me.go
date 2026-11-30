@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/types"
@@ -95,7 +96,7 @@ func refused(r DeleteResult, reason string) DeleteResult {
 
 func outcomeUnknown(r DeleteResult, err error, cacheNote string) DeleteResult {
 	r.Outcome = DeleteUnknown
-	r.Message = fmt.Sprintf("The send call returned an error (%v), so the request may or may not have reached WhatsApp and taken effect. It was not retried; check the phone before trying again.%s", err, cacheNote)
+	r.Message = fmt.Sprintf("The send call returned an error (%v), so the request may or may not have reached WhatsApp and taken effect. This tool did not retry after the error. Check the phone before trying again.%s", err, cacheNote)
 	return r
 }
 
@@ -134,7 +135,8 @@ func (c *Client) deleteForMe(ctx context.Context, r DeleteResult) DeleteResult {
 		return refused(r, fmt.Sprintf("chat_jid: %s is not a direct or group chat", chat.Server))
 	}
 	send := c.sendAppState
-	if send == nil {
+	useSDK := send == nil
+	if useSDK {
 		if wa == nil || wa.Store == nil || wa.Store.AppStateKeys == nil {
 			return refused(r, "app-state updates are unavailable")
 		}
@@ -148,14 +150,20 @@ func (c *Client) deleteForMe(ctx context.Context, r DeleteResult) DeleteResult {
 		if len(keyID) == 0 {
 			return refused(r, "app-state keys have not synced yet; keep the primary phone online and wait for sync")
 		}
+		if !wa.IsLoggedIn() {
+			return refused(r, "the WhatsApp session is not authenticated")
+		}
 		send = wa.SendAppState
 	}
-	patch, cachedChat, err := c.deleteForMePatchFromCache(ctx, chat, r.MessageID)
+	patch, cachedChat, err := c.deleteForMePatchFromCache(ctx, wa, chat, r.MessageID)
 	if err != nil {
 		return refused(r, err.Error())
 	}
+	if wa != c.waClient() || (useSDK && !wa.IsLoggedIn()) {
+		return refused(r, "the WhatsApp session changed while preparing the deletion")
+	}
 	if err := send(ctx, patch); err != nil {
-		return outcomeUnknown(r, err, " The local cache was not changed.")
+		return outcomeUnknown(r, err, " The tool did not record a local deletion from this response.")
 	}
 
 	r.Outcome = DeleteSent
@@ -166,7 +174,7 @@ func (c *Client) deleteForMe(ctx context.Context, r DeleteResult) DeleteResult {
 	defer cancel()
 	if _, err := c.store.MarkDeletedForMe(cacheCtx, cachedChat, r.MessageID, time.Now()); err != nil {
 		c.log.Warnf("Failed to hide %s, deleted for me, in the cache: %v", c.redactor.MsgID(r.MessageID), c.redactor.Err(err))
-		r.Message = "WhatsApp accepted the delete for me: this account's devices remove the message when they next sync, and other participants still see it. It cannot be undone. The local cache could not be updated, so the message still appears in cache reads until the deletion syncs back."
+		r.Message = "WhatsApp accepted the delete for me. It cannot be undone. The local cache could not record the deletion, so the message may still appear in MCP reads. Check WhatsApp before trying again."
 	}
 	return r
 }
@@ -175,7 +183,7 @@ func (c *Client) deleteForMe(ctx context.Context, r DeleteResult) DeleteResult {
 // chat from its cached row, and returns the chat JID the row is cached under.
 // WhatsApp identifies the message by its full key and needs the message's
 // own timestamp, so the message must be cached and its rows must agree.
-func (c *Client) deleteForMePatchFromCache(ctx context.Context, chat types.JID, id string) (appstate.PatchInfo, string, error) {
+func (c *Client) deleteForMePatchFromCache(ctx context.Context, wa *whatsmeow.Client, chat types.JID, id string) (appstate.PatchInfo, string, error) {
 	isGroup := chat.Server == types.GroupServer
 	keys, err := c.store.MessageKeys(ctx, c.cacheChatJID(chat), id)
 	if err != nil {
@@ -207,7 +215,7 @@ func (c *Client) deleteForMePatchFromCache(ctx context.Context, chat types.JID, 
 	}
 	sender := ""
 	if isGroup && !key.IsFromMe {
-		if sender, err = c.deleteForMeSender(ctx, chat, key.Sender); err != nil {
+		if sender, err = c.deleteForMeSender(ctx, wa, chat, key.Sender); err != nil {
 			return appstate.PatchInfo{}, "", fmt.Errorf("cannot identify the sender of the group message: %w", err)
 		}
 	}
@@ -245,7 +253,7 @@ func (c *Client) deleteForMeChat(ctx context.Context, chat types.JID) (string, e
 // PN/LID map. A sender that cannot be proved, or has no address in the
 // group's form, is refused, as a mutation keyed on the wrong participant may
 // be accepted without deleting anything.
-func (c *Client) deleteForMeSender(ctx context.Context, group types.JID, cached string) (string, error) {
+func (c *Client) deleteForMeSender(ctx context.Context, wa *whatsmeow.Client, group types.JID, cached string) (string, error) {
 	if cached == "" {
 		return "", errors.New("the sender is not cached")
 	}
@@ -264,8 +272,8 @@ func (c *Client) deleteForMeSender(ctx context.Context, group types.JID, cached 
 	}
 
 	lookup := c.groupInfo
-	if lookup == nil && c.wa != nil {
-		lookup = c.wa.GetGroupInfo
+	if lookup == nil && wa != nil {
+		lookup = wa.GetGroupInfo
 	}
 	if lookup == nil {
 		return "", errors.New("group info is unavailable")
@@ -275,6 +283,9 @@ func (c *Client) deleteForMeSender(ctx context.Context, group types.JID, cached 
 	info, err := lookup(lookupCtx, group)
 	if err != nil {
 		return "", fmt.Errorf("cannot read the group's addressing mode: %w", err)
+	}
+	if info == nil || (info.AddressingMode != types.AddressingModePN && info.AddressingMode != types.AddressingModeLID) {
+		return "", errors.New("the group's addressing mode is unknown")
 	}
 
 	var member *types.GroupParticipant

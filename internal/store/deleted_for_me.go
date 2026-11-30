@@ -158,7 +158,7 @@ func (s *Store) MessageKeys(ctx context.Context, chatJID, id string) ([]MessageK
 		args = append(args, form)
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT chat_jid, sender, is_from_me, timestamp, deleted_for_me_at IS NOT NULL
+		SELECT chat_jid, sender, is_from_me, timestamp, NOT (`+visibleMessage+`)
 		FROM messages
 		WHERE id = ? AND chat_jid IN (?`+strings.Repeat(", ?", len(forms)-1)+`)
 		ORDER BY chat_jid`, args...)
