@@ -44,7 +44,9 @@ bridge: build
 	$(BIN) bridge
 
 smoke: build
-	$(BIN) smoke
+	@set -eu; store=$$(mktemp -d "$${TMPDIR:-/tmp}/whatsapp-mcp-smoke.XXXXXX"); \
+	trap 'rm -rf -- "$$store"' EXIT; \
+	$(BIN) -store "$$store" smoke
 
 clean:
 	rm -rf bin cover.out
