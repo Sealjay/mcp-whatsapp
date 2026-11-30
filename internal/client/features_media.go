@@ -133,6 +133,17 @@ func (c *Client) SendPollVote(ctx context.Context, chatJID, pollMessageID string
 			creator = device.GetJID().User
 		}
 		expected, err = c.resolveGroupSender(ctx, chat, creator)
+		// The group can change addressing modes after a poll was sent.
+		// Verify an alias against the current participant, then keep the
+		// original sender in the vote key and encryption context.
+		if err == nil {
+			switch {
+			case expected.Server == types.DefaultUserServer && sender.Server == types.HiddenUserServer:
+				expected, err = verifiedLIDForReactionPN(ctx, device.LIDs, expected)
+			case expected.Server == types.HiddenUserServer && sender.Server == types.DefaultUserServer:
+				expected, err = verifiedPNForReactionLID(ctx, device.LIDs, expected)
+			}
+		}
 	case types.HiddenUserServer, types.DefaultUserServer:
 		expected = chat.ToNonAD()
 		if isFromMe {

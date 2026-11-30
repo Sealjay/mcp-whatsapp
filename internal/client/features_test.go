@@ -522,11 +522,15 @@ func TestSendPollVoteUsesVerifiedLIDWireIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name                    string
 		requested, wire, cached types.JID
+		sender                  types.JID
+		currentMode             types.AddressingMode
 		wantParticipant         string
 	}{
-		{name: "direct LID", requested: peerLID, wire: peerLID, cached: peerPN},
-		{name: "direct phone alias", requested: peerPN, wire: peerLID, cached: peerPN},
-		{name: "LID group", requested: group, wire: group, cached: group, wantParticipant: peerLID.String()},
+		{name: "direct LID", requested: peerLID, wire: peerLID, cached: peerPN, sender: peerLID},
+		{name: "direct phone alias", requested: peerPN, wire: peerLID, cached: peerPN, sender: peerLID},
+		{name: "LID group", requested: group, wire: group, cached: group, sender: peerLID, currentMode: types.AddressingModeLID, wantParticipant: peerLID.String()},
+		{name: "historical phone poll in LID group", requested: group, wire: group, cached: group, sender: peerPN, currentMode: types.AddressingModeLID, wantParticipant: peerPN.String()},
+		{name: "historical LID poll in phone group", requested: group, wire: group, cached: group, sender: peerLID, currentMode: types.AddressingModePN, wantParticipant: peerLID.String()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, sent := newOfflinePairedClient(t, nil)
@@ -545,14 +549,14 @@ func TestSendPollVoteUsesVerifiedLIDWireIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.groupInfo = func(_ context.Context, jid types.JID) (*types.GroupInfo, error) {
-				return &types.GroupInfo{JID: jid, AddressingMode: types.AddressingModeLID}, nil
+				return &types.GroupInfo{JID: jid, AddressingMode: tc.currentMode}, nil
 			}
 			const pollID = "POLL-LID"
 			seedReactionMessage(t, c, pollID, tc.cached.String(), peerPN.User, false)
 			if err := c.store.StorePollMetadata(ctx, pollID, tc.cached.String(), []string{"Yes", "No"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := device.MsgSecrets.PutMessageSecret(ctx, tc.wire, peerLID, pollID, make([]byte, 32)); err != nil {
+			if err := device.MsgSecrets.PutMessageSecret(ctx, tc.wire, tc.sender, pollID, make([]byte, 32)); err != nil {
 				t.Fatal(err)
 			}
 
