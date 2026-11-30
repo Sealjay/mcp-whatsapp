@@ -133,16 +133,26 @@ func (c *Client) deleteForMe(ctx context.Context, r DeleteResult) DeleteResult {
 	default:
 		return refused(r, fmt.Sprintf("chat_jid: %s is not a direct or group chat", chat.Server))
 	}
+	send := c.sendAppState
+	if send == nil {
+		if wa == nil || wa.Store == nil || wa.Store.AppStateKeys == nil {
+			return refused(r, "app-state updates are unavailable")
+		}
+		// The pinned SendAppState cannot dispatch until the primary phone
+		// has shared an app-state key. Check the same store before entering
+		// the send call so an unsynced link is reported as a refusal.
+		keyID, err := wa.Store.AppStateKeys.GetLatestAppStateSyncKeyID(ctx)
+		if err != nil {
+			return refused(r, "could not check app-state key readiness")
+		}
+		if len(keyID) == 0 {
+			return refused(r, "app-state keys have not synced yet; keep the primary phone online and wait for sync")
+		}
+		send = wa.SendAppState
+	}
 	patch, cachedChat, err := c.deleteForMePatchFromCache(ctx, chat, r.MessageID)
 	if err != nil {
 		return refused(r, err.Error())
-	}
-	send := c.sendAppState
-	if send == nil && wa != nil {
-		send = wa.SendAppState
-	}
-	if send == nil {
-		return refused(r, "app-state updates are unavailable")
 	}
 	if err := send(ctx, patch); err != nil {
 		return outcomeUnknown(r, err, " The local cache was not changed.")

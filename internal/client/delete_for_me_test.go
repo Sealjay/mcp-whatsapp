@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow/appstate"
+	wmstore "go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 
@@ -486,5 +487,22 @@ func TestTranscribeAudio_DeletedForMeDuringTranscription(t *testing.T) {
 	// The transcript itself stays in the cache.
 	if stored, err := c.store.GetTranscript(ctx, trMsg, trJID); err != nil || stored == nil {
 		t.Errorf("stored transcript = %+v, %v; want it kept", stored, err)
+	}
+}
+
+func TestDeleteForMeRefusesBeforeAppStateKeysSync(t *testing.T) {
+	c, s, _, _ := newDeleteForMeClient(t)
+	cacheText(t, s, aliceJID, "A-1", aliceJID.User, false)
+	c.sendAppState = nil // exercise the actual whatsmeow dispatch path
+	// AppState is deliberately unset. Entering SendAppState would try to
+	// read its version first. The empty key store must stop us before that.
+	c.wa.Store.AppStateKeys = &wmstore.NoopStore{}
+
+	result := c.DeleteMessageWithScope(context.Background(), aliceJID.String(), "A-1", "", DeleteForMe)
+	if result.Outcome != DeleteRefused || !strings.Contains(result.Message, "app-state keys have not synced") {
+		t.Fatalf("result = %+v, want unsynced-key refusal", result)
+	}
+	if hiddenForMe(t, s, aliceJID, "A-1") {
+		t.Fatal("refusing before dispatch hid the cached message")
 	}
 }
