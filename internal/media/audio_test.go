@@ -425,3 +425,31 @@ func TestOggOpusDuration_ToleratesMissingEndOfStream(t *testing.T) {
 		t.Fatal("duration above uint32 seconds must be rejected")
 	}
 }
+
+func TestOggOpusDurationCountsResumedVoiceNote(t *testing.T) {
+	head := opusPages(0, 48000)[:47]
+	note := append(append([]byte(nil), head...), oggPage(1, 48000+312, 0, []byte{0})...)
+	note = append(note, oggPage(2, 0, 2, []byte{0, 0})...)
+	note = append(note, oggPage(3, 72000, 0, []byte{0})...)
+	note = append(note, oggPage(4, 0, 2, []byte{0, 0})...)
+	if _, err := OggOpusDuration(note); err == nil {
+		t.Fatal("expected a resume without playback to be rejected")
+	}
+	note = append(note, oggPage(5, 72000, 4, []byte{0})...)
+	if got, err := OggOpusDuration(note); err != nil || got != 4 {
+		t.Fatalf("duration=%d err=%v; want 4 seconds across all segments", got, err)
+	}
+	if _, _, err := AnalyzeOggOpus(note); err == nil {
+		t.Fatal("strict outbound analysis must reject midstream BOS")
+	}
+}
+
+func TestOggOpusDurationRejectsResumedTotalOverflow(t *testing.T) {
+	head := opusPages(0, 48000)[:47]
+	note := append(append([]byte(nil), head...), oggPage(1, uint64(math.MaxUint32)*48000+312, 0, []byte{0})...)
+	note = append(note, oggPage(2, 0, 2, []byte{0})...)
+	note = append(note, oggPage(3, 1, 0, []byte{0})...)
+	if _, err := OggOpusDuration(note); err == nil {
+		t.Fatal("expected duration above uint32 seconds to be rejected")
+	}
+}

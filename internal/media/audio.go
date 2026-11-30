@@ -23,9 +23,9 @@ func AnalyzeOggOpus(data []byte) (duration uint32, waveform []byte, err error) {
 }
 
 // OggOpusDuration returns the duration of an Ogg/Opus stream rounded up to
-// seconds. Unlike AnalyzeOggOpus it does not require the end-of-stream flag on
-// the last page: WhatsApp voice notes are complete, well-formed streams whose
-// final page is not flagged. Truncated pages and bad headers still fail.
+// seconds, allowing WhatsApp voice notes with an unflagged final page or
+// a sample count that resets at a pause/resume boundary. The duration includes
+// all segments. Truncated pages and bad headers still fail.
 func OggOpusDuration(data []byte) (uint32, error) {
 	d, _, err := analyzeOggOpus(data, false)
 	return d, err
@@ -36,7 +36,8 @@ func analyzeOggOpus(data []byte, requireEOS bool) (duration uint32, waveform []b
 		return 0, nil, fmt.Errorf("not a valid Ogg file (missing OggS signature)")
 	}
 
-	var lastGranule uint64
+	const maxSamples = uint64(math.MaxUint32) * 48000
+	var lastGranule, completedSamples uint64
 	var preSkip uint16
 	var firstSerial uint32
 	var serialSet bool
@@ -114,6 +115,23 @@ func analyzeOggOpus(data []byte, requireEOS bool) (duration uint32, waveform []b
 			preSkip = binary.LittleEndian.Uint16(headPacket[10:12])
 		}
 
+		// WhatsApp can mark a pause/resume boundary with a BOS audio packet
+		// while keeping the original serial, page sequence and Opus header.
+		if pageIndex > 0 && data[i+5]&2 != 0 {
+			payload := data[i+27+numSegments : i+pageSize]
+			if requireEOS || data[i+5] != 2 || granulePos != 0 || unfinishedPacket ||
+				numSegments != 1 || len(payload) == 0 || len(payload) >= 255 ||
+				bytes.HasPrefix(payload, []byte("OpusHead")) || bytes.HasPrefix(payload, []byte("OpusTags")) ||
+				lastGranule == 0 || (completedSamples == 0 && lastGranule <= uint64(preSkip)) {
+				return 0, nil, errors.New("invalid Ogg resume boundary")
+			}
+			if lastGranule > maxSamples+uint64(preSkip)-completedSamples {
+				return 0, nil, errors.New("Ogg duration exceeds the supported range")
+			}
+			completedSamples += lastGranule
+			lastGranule = 0
+		}
+
 		ended = data[i+5]&4 != 0
 		for _, segLen := range segmentTable {
 			if segLen < 255 {
@@ -139,20 +157,17 @@ func analyzeOggOpus(data []byte, requireEOS bool) (duration uint32, waveform []b
 	if requireEOS && !ended {
 		return 0, nil, errors.New("missing Ogg end of stream")
 	}
-	if lastGranule <= uint64(preSkip) {
-		return 0, nil, errors.New("Ogg granule position does not exceed Opus pre-skip")
+	if lastGranule == 0 || (completedSamples == 0 && lastGranule <= uint64(preSkip)) {
+		return 0, nil, errors.New("Ogg segment has no playback duration")
 	}
 
-	// Opus granules always count 48 kHz samples, regardless of the input-rate hint.
-	playback := lastGranule - uint64(preSkip)
-	const maxSeconds = uint64(math.MaxUint32)
-	if playback > maxSeconds*48000 {
+	// Each resume restarts the sample count. Only the original header
+	// introduces pre-skip, and the total is rounded once.
+	if lastGranule > maxSamples+uint64(preSkip)-completedSamples {
 		return 0, nil, errors.New("Ogg duration exceeds the supported range")
 	}
+	playback := completedSamples + lastGranule - uint64(preSkip)
 	seconds := (playback + 47999) / 48000
-	if seconds > maxSeconds {
-		return 0, nil, errors.New("Ogg duration exceeds the supported range")
-	}
 	duration = uint32(seconds)
 
 	waveform = PlaceholderWaveform(duration)

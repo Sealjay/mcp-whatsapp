@@ -213,3 +213,26 @@ func TestTranscribeAudio_MissingTextIsNotCached(t *testing.T) {
 		})
 	}
 }
+
+func TestTranscribeAudio_ResumedVoiceNoteDurationLimit(t *testing.T) {
+	note := transcriptionOpus(2 * 48000)
+	note[47+5] = 0
+	resume := append([]byte(nil), note[47:]...)
+	resume[5] = 2
+	binary.LittleEndian.PutUint64(resume[6:14], 0)
+	binary.LittleEndian.PutUint32(resume[18:22], 2)
+	last := append([]byte(nil), note[47:]...)
+	binary.LittleEndian.PutUint64(last[6:14], 2*48000)
+	binary.LittleEndian.PutUint32(last[18:22], 3)
+	note = append(append(note, resume...), last...)
+
+	c, calls := transcribeFixture(t, "audio", note)
+	c.transcribeCfg.MaxSeconds = 3
+	if _, _, err := c.TranscribeAudio(context.Background(), trMsg, trJID, ""); err == nil || !strings.Contains(err.Error(), "transcription limit") || *calls != 0 {
+		t.Fatalf("err=%v backend calls=%d; the total duration must be checked before upload", err, *calls)
+	}
+	c.transcribeCfg.MaxSeconds = 4
+	if _, _, err := c.TranscribeAudio(context.Background(), trMsg, trJID, ""); err != nil || *calls != 1 {
+		t.Fatalf("err=%v backend calls=%d; a resumed note at the limit must be transcribed", err, *calls)
+	}
+}
