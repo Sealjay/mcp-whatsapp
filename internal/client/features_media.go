@@ -5,7 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
+	"slices"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -43,7 +44,7 @@ func (c *Client) SendPoll(ctx context.Context, recipient, question string, optio
 	c.persistSent(ctx, recipientJID, resp.ID, question, "", msg)
 
 	// Cache option names locally so incoming vote SHA-256 hashes can be reversed.
-	if err := c.store.StorePollMetadata(ctx, resp.ID, recipientJID.String(), options); err != nil {
+	if err := c.store.StorePollMetadataWithLimit(ctx, resp.ID, c.cacheChatJID(recipientJID), options, selectableCount); err != nil {
 		c.log.Warnf("Failed to store poll metadata for %s: %v", resp.ID, err)
 	}
 
@@ -73,24 +74,100 @@ func (c *Client) SendPollVote(ctx context.Context, chatJID, pollMessageID string
 		return SendResult{Success: false, Message: err.Error()}
 	}
 
-	// Look up the original sender so we can rebuild the MessageInfo BuildPollVote needs.
-	creator, err := c.store.GetPollCreator(ctx, pollMessageID, chat.String())
+	cacheChat, err := c.store.ResolvePollChat(ctx, pollMessageID, chat.String())
+	if err != nil {
+		return SendResult{Message: "Poll is unavailable in this chat: " + err.Error()}
+	}
+	allowed, err := c.store.GetPollOptions(ctx, pollMessageID, cacheChat)
+	if err != nil {
+		return SendResult{Message: "Unable to verify poll options: " + err.Error()}
+	}
+	limit, err := c.store.GetPollSelectionLimit(ctx, pollMessageID, cacheChat)
+	if err != nil {
+		return SendResult{Message: "Poll is unavailable: " + err.Error()}
+	}
+	if limit > 0 && len(options) > limit {
+		return SendResult{Message: fmt.Sprintf("Select at most %d poll options", limit)}
+	}
+	seen := make(map[string]struct{}, len(options))
+	for _, option := range options {
+		if option == "" || !slices.Contains(allowed, option) {
+			return SendResult{Message: "Each selection must exactly match a poll option"}
+		}
+		if _, exists := seen[option]; exists {
+			return SendResult{Message: "Select each poll option at most once"}
+		}
+		seen[option] = struct{}{}
+	}
+	voter := c.pollVoteOwner()
+	if voter == "" {
+		return SendResult{Message: "Unable to verify the voting account"}
+	}
+
+	// Look up the original sender and authorship so BuildPollVote constructs the
+	// matching PollCreationMessageKey (including FromMe for self-created polls).
+	creator, isFromMe, err := c.store.GetPollOrigin(ctx, pollMessageID, cacheChat)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return SendResult{Success: false, Message: "poll not found in cache — wait for message sync"}
 		}
 		return SendResult{Success: false, Message: fmt.Sprintf("Error looking up poll: %v", err)}
 	}
-	sender, err := resolvePollSenderJID(creator, chat)
+	device := c.waClient().Store
+	wireChat, wireSender, err := c.store.PollWireOrigin(ctx, device.GetJID().String(), chat.String(), pollMessageID)
 	if err != nil {
-		return SendResult{Success: false, Message: err.Error()}
+		return SendResult{Message: "Unable to verify the poll's original chat and author"}
+	}
+	chat, err = types.ParseJID(wireChat)
+	if err != nil || chat.IsEmpty() {
+		return SendResult{Message: "Unable to verify the poll's original chat"}
+	}
+	sender, err := types.ParseJID(wireSender)
+	if err != nil || sender.IsEmpty() {
+		return SendResult{Message: "Unable to verify the poll author"}
+	}
+	var expected types.JID
+	switch chat.Server {
+	case types.GroupServer:
+		if isFromMe {
+			creator = device.GetJID().User
+		}
+		expected, err = c.resolveGroupSender(ctx, chat, creator)
+		// The group can change addressing modes after a poll was sent.
+		// Verify an alias against the current participant, then keep the
+		// original sender in the vote key and encryption context.
+		if err == nil {
+			switch {
+			case expected.Server == types.DefaultUserServer && sender.Server == types.HiddenUserServer:
+				expected, err = verifiedLIDForReactionPN(ctx, device.LIDs, expected)
+			case expected.Server == types.HiddenUserServer && sender.Server == types.DefaultUserServer:
+				expected, err = verifiedPNForReactionLID(ctx, device.LIDs, expected)
+			}
+		}
+	case types.HiddenUserServer, types.DefaultUserServer:
+		expected = chat.ToNonAD()
+		if isFromMe {
+			expected = device.GetJID().ToNonAD()
+			if sender.Server == types.HiddenUserServer {
+				expected = device.GetLID().ToNonAD()
+			}
+		} else if sender != expected && sender.Server != expected.Server {
+			if sender.Server == types.HiddenUserServer {
+				expected, err = device.LIDs.GetLIDForPN(ctx, expected)
+			} else if sender.Server == types.DefaultUserServer {
+				expected, err = device.LIDs.GetPNForLID(ctx, expected)
+			}
+		}
+	}
+	if err != nil || sender != expected || (sender.Server != types.DefaultUserServer && sender.Server != types.HiddenUserServer) {
+		return SendResult{Message: "The recorded poll author does not match the verified chat identity"}
 	}
 
 	msgInfo := &types.MessageInfo{
 		MessageSource: types.MessageSource{
 			Chat:     chat,
 			Sender:   sender,
-			IsFromMe: false,
+			IsFromMe: isFromMe,
 			IsGroup:  chat.Server == types.GroupServer,
 		},
 		ID: pollMessageID,
@@ -106,9 +183,25 @@ func (c *Client) SendPollVote(ctx context.Context, chatJID, pollMessageID string
 		return SendResult{Success: false, Message: fmt.Sprintf("Error sending poll vote: %v", err)}
 	}
 
+	// Persist our own vote locally using the same non-AD owner JID as incoming
+	// votes so GetPollResults reflects votes cast via SendPollVote immediately.
+	message := fmt.Sprintf("Poll vote sent to %s", chatJID)
+	ts := resp.Timestamp
+	now := time.Now()
+	if ts.IsZero() {
+		ts = time.UnixMilli(voteMsg.GetPollUpdateMessage().GetSenderTimestampMS())
+	}
+	if ts.After(now) {
+		ts = now
+	}
+	if err := c.store.StorePollVote(ctx, pollMessageID, cacheChat, voter, options, ts); err != nil {
+		c.log.Warnf("Failed to store local poll vote for %s: %v", c.redactor.MsgID(pollMessageID), c.redactor.Err(err))
+		message += ". The local tally could not be updated."
+	}
+
 	return SendResult{
 		Success: true,
-		Message: fmt.Sprintf("Poll vote sent to %s", chatJID),
+		Message: message,
 		ID:      resp.ID,
 	}
 }
@@ -149,30 +242,6 @@ func (c *Client) GetPollResults(ctx context.Context, chatJID, pollMessageID stri
 		ChatJID:       chatJID,
 		Tally:         tally,
 	}, nil
-}
-
-// resolvePollSenderJID reconstructs the original sender JID of a poll from the
-// `sender` column we persisted at message-ingest time. For direct chats the
-// sender column holds the bare phone (user part). For groups it may be either
-// a bare phone or a full JID (e.g. LID form). We normalise both to a JID.
-func resolvePollSenderJID(sender string, chat types.JID) (types.JID, error) {
-	if sender == "" {
-		return types.JID{}, errors.New("poll creator JID not known — wait for message sync")
-	}
-	if strings.Contains(sender, "@") {
-		jid, err := types.ParseJID(sender)
-		if err != nil {
-			return types.JID{}, fmt.Errorf("parse poll sender JID: %w", err)
-		}
-		return jid, nil
-	}
-	// Bare user part: construct a default-server JID unless the chat itself is
-	// a direct chat with a different server (e.g. lid-only).
-	server := types.DefaultUserServer
-	if chat.Server != types.GroupServer && chat.Server != "" {
-		server = chat.Server
-	}
-	return types.JID{User: sender, Server: server}, nil
 }
 
 // SendContactCard sends a contact vCard. If vcardOverride is non-empty, it is

@@ -445,6 +445,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	file_enc_sha256 BLOB,
 	file_length INTEGER,
 	poll_options_json TEXT,
+	poll_selection_limit INTEGER,
 	edited_at TIMESTAMP,
 	revoked_at TIMESTAMP,
 	quoted_message_id TEXT,
@@ -488,6 +489,7 @@ func migrateSchema(db *sql.DB) error {
 	}
 	defer rows.Close()
 	hasPollOptions := false
+	hasPollSelectionLimit := false
 	hasDirectPath := false
 	hasEditedAt := false
 	hasRevokedAt := false
@@ -506,6 +508,9 @@ func migrateSchema(db *sql.DB) error {
 		)
 		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dfltValue, &primaryKey); err != nil {
 			return fmt.Errorf("scan table_info(messages): %w", err)
+		}
+		if name == "poll_selection_limit" {
+			hasPollSelectionLimit = true
 		}
 		if name == "poll_options_json" {
 			hasPollOptions = true
@@ -538,6 +543,11 @@ func migrateSchema(db *sql.DB) error {
 	if !hasPollOptions {
 		if _, err := db.Exec("ALTER TABLE messages ADD COLUMN poll_options_json TEXT"); err != nil {
 			return fmt.Errorf("add column poll_options_json: %w", err)
+		}
+	}
+	if !hasPollSelectionLimit {
+		if _, err := db.Exec("ALTER TABLE messages ADD COLUMN poll_selection_limit INTEGER"); err != nil {
+			return fmt.Errorf("add column poll_selection_limit: %w", err)
 		}
 	}
 	if !hasDirectPath {

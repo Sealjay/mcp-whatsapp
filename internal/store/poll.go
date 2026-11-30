@@ -22,6 +22,10 @@ type PollResult struct {
 // incoming vote SHA-256 hashes can be reversed. Missing or revoked messages
 // are a silent no-op.
 func (s *Store) StorePollMetadata(ctx context.Context, messageID, chatJID string, options []string) error {
+	return s.StorePollMetadataWithLimit(ctx, messageID, chatJID, options, 0)
+}
+
+func (s *Store) StorePollMetadataWithLimit(ctx context.Context, messageID, chatJID string, options []string, limit int) error {
 	if messageID == "" || chatJID == "" {
 		return fmt.Errorf("store poll metadata: message_id and chat_jid required")
 	}
@@ -30,8 +34,8 @@ func (s *Store) StorePollMetadata(ctx context.Context, messageID, chatJID string
 		return fmt.Errorf("marshal poll options: %w", err)
 	}
 	if _, err := s.db.ExecContext(ctx,
-		"UPDATE messages SET poll_options_json = ? WHERE id = ? AND chat_jid = ? AND revoked_at IS NULL",
-		string(payload), messageID, chatJID,
+		"UPDATE messages SET poll_options_json = ?, poll_selection_limit = COALESCE(NULLIF(?, 0), poll_selection_limit) WHERE id = ? AND chat_jid = ? AND revoked_at IS NULL",
+		string(payload), limit, messageID, chatJID,
 	); err != nil {
 		return fmt.Errorf("update poll_options_json: %w", err)
 	}
@@ -59,18 +63,66 @@ func (s *Store) GetPollOptions(ctx context.Context, messageID, chatJID string) (
 	return opts, nil
 }
 
+// GetPollSelectionLimit returns zero for legacy polls with an unknown limit.
+func (s *Store) GetPollSelectionLimit(ctx context.Context, messageID, chatJID string) (int, error) {
+	var limit int
+	err := s.db.QueryRowContext(ctx, "SELECT COALESCE(poll_selection_limit, 0) FROM messages WHERE id = ? AND chat_jid = ? AND revoked_at IS NULL",
+		messageID, chatJID).Scan(&limit)
+	return limit, err
+}
+
 // GetPollCreator returns the sender JID/user recorded for a poll creation row.
 // Returns sql.ErrNoRows if the row does not exist.
 func (s *Store) GetPollCreator(ctx context.Context, messageID, chatJID string) (string, error) {
+	sender, _, err := s.GetPollOrigin(ctx, messageID, chatJID)
+	return sender, err
+}
+
+// GetPollOrigin returns the sender JID/user and is_from_me flag recorded for a
+// poll creation row. Returns sql.ErrNoRows if the row does not exist.
+func (s *Store) GetPollOrigin(ctx context.Context, messageID, chatJID string) (string, bool, error) {
 	var sender string
+	var isFromMe bool
 	err := s.db.QueryRowContext(ctx,
-		"SELECT sender FROM messages WHERE id = ? AND chat_jid = ?",
+		"SELECT sender, is_from_me FROM messages WHERE id = ? AND chat_jid = ? AND revoked_at IS NULL",
 		messageID, chatJID,
-	).Scan(&sender)
+	).Scan(&sender, &isFromMe)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	return sender, nil
+	return sender, isFromMe, nil
+}
+
+// PollWireOrigin reads the exact account-owned key recorded by whatsmeow.
+func (s *Store) PollWireOrigin(ctx context.Context, deviceJID, chatJID, messageID string) (string, string, error) {
+	if s.whatsmeowDB == nil {
+		return "", "", sql.ErrNoRows
+	}
+	alias, err := s.pollChatAlias(ctx, chatJID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", "", err
+	}
+	rows, err := s.whatsmeowDB.QueryContext(ctx, `SELECT chat_jid, sender_jid FROM whatsmeow_message_secrets
+		WHERE our_jid = ? AND chat_jid IN (?, ?) AND message_id = ? AND length(key) = 32 LIMIT 2`,
+		deviceJID, chatJID, alias, messageID)
+	if err != nil {
+		return "", "", err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return "", "", err
+		}
+		return "", "", sql.ErrNoRows
+	}
+	var chat, sender string
+	if err := rows.Scan(&chat, &sender); err != nil {
+		return "", "", err
+	}
+	if rows.Next() {
+		return "", "", errors.New("poll has more than one recorded wire identity")
+	}
+	return chat, sender, rows.Err()
 }
 
 // StorePollVote records a voter's latest selection for a poll. voterJID must
@@ -144,9 +196,12 @@ func (s *Store) GetPollResults(ctx context.Context, pollMessageID, pollChatJID s
 			// Skip corrupt rows rather than abort the whole tally.
 			continue
 		}
+		seen := make(map[string]struct{}, len(selected))
 		for _, sel := range selected {
-			if _, ok := counts[sel]; ok {
+			_, counted := seen[sel]
+			if _, ok := counts[sel]; ok && !counted {
 				counts[sel]++
+				seen[sel] = struct{}{}
 			}
 			// Votes for options we don't know about are ignored.
 		}
