@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -108,6 +109,8 @@ type Store struct {
 	db          *sql.DB
 	whatsmeowDB *sql.DB
 	dir         string
+	// ponytail: serialize delete-marker and message writes per store; per-store lock keeps this race bounded.
+	deletedForMeMu sync.Mutex
 }
 
 // Open creates (if necessary) the store directory and opens both databases.
@@ -207,22 +210,35 @@ func (s *Store) StoreMessage(ctx context.Context, m Message, mediaKey, fileSHA25
 		return nil
 	}
 	m.Timestamp = m.Timestamp.UTC()
-	// Up to two other forms of the incoming quoted chat (?19 and ?20 below),
-	// so a stored quote naming the same conversation by its PN or LID still
-	// counts as the same quote.
+	// Bind quote aliases at ?19 and ?20 for quoteColumnUpdate.
 	var quotedChatAliases [2]sql.NullString
 	if m.QuotedChatJID != "" {
 		for i, alias := range s.chatAliases(ctx, m.QuotedChatJID) {
 			if i < len(quotedChatAliases) {
-				quotedChatAliases[i] = nullIfEmpty(alias)
+				quotedChatAliases[i] = sql.NullString{String: alias, Valid: true}
 			}
 		}
 	}
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO messages
+	s.deletedForMeMu.Lock()
+	defer s.deletedForMeMu.Unlock()
+	markerChats, err := s.deletedForMeMarkerChats(ctx, m.ID, m.ChatJID)
+	if err != nil {
+		return err
+	}
+	args := []any{
+		m.ID, m.ChatJID, m.Sender, m.Content, utcTimestampText(m.Timestamp), m.IsFromMe,
+		m.MediaType, m.Filename, m.URL, m.DirectPath, mediaKey, fileSHA256, fileEncSHA256, fileLength,
+		nullIfEmpty(m.QuotedMessageID), nullIfEmpty(m.QuotedChatJID), nullIfEmpty(m.QuotedSenderJID), nullIfEmpty(m.QuotedText),
+		quotedChatAliases[0], quotedChatAliases[1], m.ID,
+	}
+	for _, chat := range markerChats {
+		args = append(args, chat)
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO messages
 		(id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, direct_path, media_key, file_sha256, file_enc_sha256, file_length,
-		 quoted_message_id, quoted_chat_jid, quoted_sender_jid, quoted_text)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 quoted_message_id, quoted_chat_jid, quoted_sender_jid, quoted_text, deleted_for_me_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+		 (SELECT MIN(deleted_at) FROM deleted_for_me WHERE message_id = ?21 AND chat_jid IN (?`+strings.Repeat(", ?", len(markerChats)-1)+`)))
 		ON CONFLICT (id, chat_jid) DO UPDATE SET
 			sender = excluded.sender,
 			content = CASE WHEN messages.edited_at IS NULL THEN excluded.content ELSE messages.content END,
@@ -239,12 +255,10 @@ func (s *Store) StoreMessage(ctx context.Context, m Message, mediaKey, fileSHA25
 			`+quoteColumnUpdate("quoted_message_id")+`,
 			`+quoteColumnUpdate("quoted_chat_jid")+`,
 			`+quoteColumnUpdate("quoted_sender_jid")+`,
-			`+quoteColumnUpdate("quoted_text")+`
+			`+quoteColumnUpdate("quoted_text")+`,
+			deleted_for_me_at = COALESCE(messages.deleted_for_me_at, excluded.deleted_for_me_at)
 		WHERE messages.revoked_at IS NULL`,
-		m.ID, m.ChatJID, m.Sender, m.Content, utcTimestampText(m.Timestamp), m.IsFromMe,
-		m.MediaType, m.Filename, m.URL, m.DirectPath, mediaKey, fileSHA256, fileEncSHA256, fileLength,
-		nullIfEmpty(m.QuotedMessageID), nullIfEmpty(m.QuotedChatJID), nullIfEmpty(m.QuotedSenderJID), nullIfEmpty(m.QuotedText),
-		quotedChatAliases[0], quotedChatAliases[1],
+		args...,
 	)
 	return err
 }
@@ -286,13 +300,18 @@ func (s *Store) StoreMediaInfo(id, chatJID, url, directPath string, mediaKey, fi
 // is the CDN path captured from the WhatsApp media protobuf at receive time,
 // including the signed `?ccb=&oh=&oe=&_nc_sid=` auth query. It may be empty
 // for legacy rows written before this column existed — callers that need
-// to fetch bytes should fall back to parsing url in that case.
+// to fetch bytes should fall back to parsing url in that case. A message
+// deleted for me returns ErrDeletedForMe.
 func (s *Store) GetMediaInfo(id, chatJID string) (mediaType, filename, url, directPath string, mediaKey, fileSHA256, fileEncSHA256 []byte, fileLength uint64, err error) {
 	var dp sql.NullString
+	var deletedForMe bool
 	err = s.db.QueryRow(
-		"SELECT media_type, filename, url, direct_path, media_key, file_sha256, file_enc_sha256, file_length FROM messages WHERE id = ? AND chat_jid = ?",
+		"SELECT media_type, filename, url, direct_path, media_key, file_sha256, file_enc_sha256, file_length, NOT ("+visibleMessage+") FROM messages WHERE id = ? AND chat_jid = ?",
 		id, chatJID,
-	).Scan(&mediaType, &filename, &url, &dp, &mediaKey, &fileSHA256, &fileEncSHA256, &fileLength)
+	).Scan(&mediaType, &filename, &url, &dp, &mediaKey, &fileSHA256, &fileEncSHA256, &fileLength, &deletedForMe)
+	if err == nil && deletedForMe {
+		return "", "", "", "", nil, nil, nil, 0, ErrDeletedForMe
+	}
 	directPath = dp.String
 	return
 }
@@ -452,8 +471,16 @@ CREATE TABLE IF NOT EXISTS messages (
 	quoted_chat_jid TEXT,
 	quoted_sender_jid TEXT,
 	quoted_text TEXT,
+	deleted_for_me_at TIMESTAMP,
 	PRIMARY KEY (id, chat_jid),
 	FOREIGN KEY (chat_jid) REFERENCES chats(jid)
+);
+
+CREATE TABLE IF NOT EXISTS deleted_for_me (
+	message_id TEXT NOT NULL,
+	chat_jid TEXT NOT NULL,
+	deleted_at TIMESTAMP NOT NULL,
+	PRIMARY KEY (message_id, chat_jid)
 );
 
 CREATE TABLE IF NOT EXISTS poll_votes (
@@ -497,6 +524,7 @@ func migrateSchema(db *sql.DB) error {
 	hasQuotedChatJID := false
 	hasQuotedSenderJID := false
 	hasQuotedText := false
+	hasDeletedForMeAt := false
 	for rows.Next() {
 		var (
 			cid        int
@@ -535,6 +563,9 @@ func migrateSchema(db *sql.DB) error {
 		}
 		if name == "quoted_text" {
 			hasQuotedText = true
+		}
+		if name == "deleted_for_me_at" {
+			hasDeletedForMeAt = true
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -583,6 +614,11 @@ func migrateSchema(db *sql.DB) error {
 	if !hasQuotedText {
 		if _, err := db.Exec("ALTER TABLE messages ADD COLUMN quoted_text TEXT"); err != nil {
 			return fmt.Errorf("add column quoted_text: %w", err)
+		}
+	}
+	if !hasDeletedForMeAt {
+		if _, err := db.Exec("ALTER TABLE messages ADD COLUMN deleted_for_me_at TIMESTAMP"); err != nil {
+			return fmt.Errorf("add column deleted_for_me_at: %w", err)
 		}
 	}
 	if err := ensurePollVoteReceivedAt(db); err != nil {

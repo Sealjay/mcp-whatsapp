@@ -89,6 +89,7 @@ type Client struct {
 	// SendReply, SendReaction, polls and contact cards (waSend through the
 	// rate-limited sendMessage); tests replace them.
 	isConnected   func() bool
+	sendAppState  func(context.Context, appstate.PatchInfo) error
 	waSend        func(context.Context, types.JID, *waProto.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 	fetchAppState func(context.Context, appstate.WAPatchName, bool, bool) error
 }
@@ -98,7 +99,7 @@ type Client struct {
 func newWAClient(device *wmstore.Device, logger waLog.Logger, redactor *security.Redactor, labelsEnabled bool) *whatsmeow.Client {
 	wa := whatsmeow.NewClient(device, redactingLogger{inner: logger, redactor: redactor})
 	// whatsmeow reads this during sync; configure it before Connect and never toggle it.
-	wa.EmitAppStateEventsOnFullSync = labelsEnabled
+	wa.EmitAppStateEventsOnFullSync = true
 	configureMediaDownloads(wa)
 	return wa
 }

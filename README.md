@@ -169,7 +169,7 @@ Enable with `serve -enable-labels` or `WHATSAPP_MCP_LABELS=1`. Label tools are n
 | `send_reaction` | React to a message (empty emoji clears an existing reaction) |
 | `send_reply` | Text reply that quotes a prior message |
 | `edit_message` | Edit a previously-sent message |
-| `delete_message` | Revoke (delete for everyone) a message |
+| `delete_message` | Delete a message for everyone (revoke), or only for this account with `scope: for_me` |
 | `send_typing` | Set per-chat composing / recording presence |
 
 ### Groups
@@ -281,12 +281,15 @@ Paths outside the root, including symlinks that resolve outside it, are rejected
 
 ### Edits and deletions
 
-The cache follows edits and deletions for everyone, whether they arrive live, in history sync, or are made through `edit_message` / `delete_message`:
+The cache follows edits and deletions, whether they arrive live, in history sync, or are made through `edit_message` / `delete_message`:
 
 - **Edits** replace the cached text (or media caption) and keep the message's ID and timestamp. `list_messages` marks the row `[edited]` and searches match the new text.
 - **Deletions for everyone** mark the row deleted and record when: `list_messages` shows `[deleted <time> UTC]` before the text, and `get_message_context` adds `revoked: true` and `revoked_at`. The cache never removes the message: its text, media fields, poll data and any downloaded copy are kept, and it still matches searches.
 - Only the original sender's edits and deletions are applied; a deletion of someone else's message is applied only in a group, from an admin. Edits and deletions of messages that are not cached are ignored.
 - `list_messages` cursors are positional (the normalised timestamp key plus the message ID), not offsets: pass the `next_cursor` line of a previous response back as `cursor` to continue. An edit keeps both ordering fields and a deletion never removes the row, so an issued cursor survives edits and deletions; messages arriving mid-walk can neither duplicate nor skip results.
+
+- **Deletions for me** use `delete_message` with `scope: for_me` and apply to the paired account only. The cache keeps the original row, downloaded media and transcript, and hides the message from MCP reads. If a direct-chat deletion could match a message ID under the other PN/LID namespace, the cache hides that candidate too to protect deleted content.
+- Leaving out `scope` preserves the original delete-for-everyone response. Explicit scopes report `sent`, `refused`, or `unknown`. For an unknown outcome, check WhatsApp before retrying.
 
 ## Running the daemon
 

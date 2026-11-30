@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sealjay/mcp-whatsapp/internal/security"
+	"github.com/sealjay/mcp-whatsapp/internal/store"
 	"go.mau.fi/whatsmeow"
 )
 
@@ -90,6 +91,9 @@ func (c *Client) download(ctx context.Context, messageID, chatJID, outputPath st
 	// Look up the cached media fields.
 	mediaType, filename, url, directPath, mediaKey, fileSHA256, fileEncSHA256, fileLength, err :=
 		c.store.GetMediaInfo(messageID, chatJID)
+	if errors.Is(err, store.ErrDeletedForMe) {
+		return DownloadResult{Success: false, Message: "media unavailable: " + err.Error()}
+	}
 	if err != nil {
 		return DownloadResult{
 			Success: false,
@@ -114,6 +118,9 @@ func (c *Client) download(ctx context.Context, messageID, chatJID, outputPath st
 		case statErr == nil:
 			if !info.Mode().IsRegular() || len(fileSHA256) == 0 || validateCachedMedia(resolvedOutput, fileLength, fileSHA256) != nil {
 				return DownloadResult{Success: false, Message: fmt.Sprintf("output_path already exists and does not hold this media: %s; choose a new path or remove the file", resolvedOutput)}
+			}
+			if err := c.refuseDeletedForMe(ctx, messageID, chatJID); err != nil {
+				return DownloadResult{Success: false, Message: "media unavailable: " + err.Error()}
 			}
 			return DownloadResult{
 				Success:   true,
@@ -152,6 +159,9 @@ func (c *Client) download(ctx context.Context, messageID, chatJID, outputPath st
 	// set, copy it there from the cache and return the output path instead.
 	if _, statErr := os.Stat(localPath); statErr == nil {
 		if err := validateCachedMedia(localPath, fileLength, fileSHA256); err == nil {
+			if err := c.refuseDeletedForMe(ctx, messageID, chatJID); err != nil {
+				return DownloadResult{Success: false, Message: "media unavailable: " + err.Error()}
+			}
 			return finalizeDownload(localPath, absPath, resolvedOutput, mediaType, filename)
 		} else {
 			c.log.Warnf("Ignoring invalid cached media for message %s: %s", c.redactor.MsgID(messageID), c.redactor.Err(err))
@@ -237,6 +247,9 @@ func (c *Client) download(ctx context.Context, messageID, chatJID, outputPath st
 	}
 
 	c.log.Infof("Successfully downloaded %s media (%d bytes)", mediaType, fileLength)
+	if err := c.refuseDeletedForMe(ctx, messageID, chatJID); err != nil {
+		return DownloadResult{Success: false, Message: "media unavailable: " + err.Error()}
+	}
 	return finalizeDownload(localPath, absPath, resolvedOutput, mediaType, filename)
 }
 
