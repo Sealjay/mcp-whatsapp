@@ -6,14 +6,16 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 )
 
-// listMessageColumns is the 10-column projection shared by ListMessages and
-// queryContextWindow.
-const listMessageColumns = "messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.media_type, messages.edited_at IS NOT NULL, messages.revoked_at"
+// listMessageColumns is the 14-column projection shared by ListMessages,
+// GetMessageContext and queryContextWindow.
+const listMessageColumns = "messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.media_type, messages.edited_at IS NOT NULL, messages.revoked_at, " +
+	"messages.quoted_message_id, messages.quoted_chat_jid, messages.quoted_sender_jid, messages.quoted_text"
 
 // ListMessagesParams holds the filters accepted by ListMessages and
 // ListMessagesPage. Zero values mean "unset" except for Limit, which defaults
@@ -297,7 +299,10 @@ func (s *Store) SearchContacts(ctx context.Context, query string) ([]Contact, er
 }
 
 // GetMessageContext returns the target message together with before/after
-// windows from the same chat.
+// windows from the same chat. For a reply it also returns the quoted message
+// when it is cached, or reports it missing. Message IDs are unique per chat,
+// not globally, so an ID cached in more than one conversation is an error
+// rather than an arbitrary pick.
 func (s *Store) GetMessageContext(ctx context.Context, messageID string, before, after int) (*MessageContext, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT chat_jid FROM messages WHERE id = ? ORDER BY chat_jid", messageID)
 	if err != nil {
@@ -335,7 +340,19 @@ func (s *Store) GetMessageContext(ctx context.Context, messageID string, before,
 	if err != nil {
 		return nil, fmt.Errorf("get message context: %w", err)
 	}
-	return s.messageContext(ctx, target, before, after)
+	result, err := s.messageContext(ctx, target, before, after)
+	if err != nil || target.QuotedMessageID == "" || target.QuotedChatJID == "" {
+		return result, err
+	}
+	result.QuotedMessageMissing = true
+	// The quoted chat arrives in message metadata. Anchor cached reads to
+	// the reply's observed chat after checking their verified identities.
+	if s.ResolveLIDToJID(target.QuotedChatJID) != s.ResolveLIDToJID(target.ChatJID) {
+		return result, nil
+	}
+	result.QuotedMessage, err = s.quotedMessage(ctx, target.QuotedMessageID, target.ChatJID)
+	result.QuotedMessageMissing = result.QuotedMessage == nil
+	return result, err
 }
 
 func (s *Store) messageContext(ctx context.Context, target Message, before, after int) (*MessageContext, error) {
@@ -347,12 +364,58 @@ func (s *Store) messageContext(ctx context.Context, target Message, before, afte
 	if err != nil {
 		return nil, err
 	}
-
 	return &MessageContext{
 		Message: target,
 		Before:  beforeMsgs,
 		After:   afterMsgs,
 	}, nil
+}
+
+// messageInChat returns the cached message with the exact key (messageID,
+// chatJID), or nil when there is none.
+func (s *Store) messageInChat(ctx context.Context, messageID, chatJID string) (*Message, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT `+listMessageColumns+`
+		FROM messages
+		JOIN chats ON messages.chat_jid = chats.jid
+		WHERE messages.id = ? AND messages.chat_jid = ?`, messageID, chatJID)
+	m, err := s.scanListMessageRow(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get message: %w", err)
+	}
+	return &m, nil
+}
+
+// quotedMessage looks up the cached message a reply quotes, by message ID in
+// the quoted chat or one of its aliases (see chatAliases). Returns nil when
+// the message is not cached.
+func (s *Store) quotedMessage(ctx context.Context, messageID, chatJID string) (*Message, error) {
+	for _, chat := range append([]string{chatJID}, s.chatAliases(ctx, chatJID)...) {
+		m, err := s.messageInChat(ctx, messageID, chat)
+		if err != nil || m != nil {
+			return m, err
+		}
+	}
+	return nil, nil
+}
+
+// chatAliases returns the other JIDs a direct chat may be cached under: its
+// phone-number JID for a LID and its LID for a phone-number JID, as the
+// PN/LID map stands now rather than when a message was stored. A message can
+// sit under either, depending on which was known when it arrived. Groups and
+// unmapped chats have none.
+func (s *Store) chatAliases(ctx context.Context, chatJID string) []string {
+	var aliases []string
+	if resolved := s.ResolveLIDToJID(chatJID); resolved != chatJID {
+		aliases = append(aliases, resolved)
+	}
+	if alias, err := s.pollChatAlias(ctx, chatJID); err == nil && alias != chatJID && !slices.Contains(aliases, alias) {
+		aliases = append(aliases, alias)
+	}
+	return aliases
 }
 
 // GetSenderName resolves a sender JID to a display name, preferring the
@@ -429,36 +492,45 @@ func (s *Store) queryContextWindow(ctx context.Context, chatJID string, anchor t
 	return out, rows.Err()
 }
 
-// scanListMessageRow scans the 10-column projection used by list_messages and
-// the context window queries.
+// scanListMessageRow scans the 14-column projection used by list_messages,
+// get_message_context and the context window queries.
 func (s *Store) scanListMessageRow(row interface {
 	Scan(dest ...any) error
 }) (Message, error) {
 	var (
-		ts        time.Time
-		sender    string
-		chatName  sql.NullString
-		content   sql.NullString
-		isFromMe  bool
-		chatJID   string
-		id        string
-		mediaType sql.NullString
-		edited    bool
-		revokedAt sql.NullTime
+		ts           time.Time
+		sender       string
+		chatName     sql.NullString
+		content      sql.NullString
+		isFromMe     bool
+		chatJID      string
+		id           string
+		mediaType    sql.NullString
+		edited       bool
+		revokedAt    sql.NullTime
+		quotedID     sql.NullString
+		quotedChat   sql.NullString
+		quotedSender sql.NullString
+		quotedText   sql.NullString
 	)
-	if err := row.Scan(&ts, &sender, &chatName, &content, &isFromMe, &chatJID, &id, &mediaType, &edited, &revokedAt); err != nil {
+	if err := row.Scan(&ts, &sender, &chatName, &content, &isFromMe, &chatJID, &id, &mediaType, &edited, &revokedAt,
+		&quotedID, &quotedChat, &quotedSender, &quotedText); err != nil {
 		return Message{}, err
 	}
 	m := Message{
-		ID:        id,
-		ChatJID:   chatJID,
-		Sender:    sender,
-		Content:   content.String,
-		Timestamp: ts,
-		IsFromMe:  isFromMe,
-		MediaType: mediaType.String,
-		ChatName:  chatName.String,
-		Edited:    edited,
+		ID:              id,
+		ChatJID:         chatJID,
+		Sender:          sender,
+		Content:         content.String,
+		Timestamp:       ts,
+		IsFromMe:        isFromMe,
+		MediaType:       mediaType.String,
+		ChatName:        chatName.String,
+		Edited:          edited,
+		QuotedMessageID: quotedID.String,
+		QuotedChatJID:   quotedChat.String,
+		QuotedSenderJID: quotedSender.String,
+		QuotedText:      quotedText.String,
 	}
 	setRevoked(&m, revokedAt)
 	m.IsGroup = strings.HasSuffix(m.ChatJID, "@g.us")
