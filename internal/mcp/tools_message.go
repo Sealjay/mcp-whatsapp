@@ -72,20 +72,27 @@ func (s *Server) registerDeleteMessage() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a deleteMessageArgs) (*mcp.CallToolResult, error) {
+	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(deleteMessageHandler(s.client.DeleteMessage, s.client.DeleteMessageWithScope)))
+}
+
+func deleteMessageHandler(
+	revoke func(context.Context, string, string, string) error,
+	deleteWithScope func(context.Context, string, string, string, string) client.DeleteResult,
+) mcp.TypedToolHandlerFunc[deleteMessageArgs] {
+	return func(ctx context.Context, _ mcp.CallToolRequest, a deleteMessageArgs) (*mcp.CallToolResult, error) {
 		if a.Scope == "" {
-			if err := s.client.DeleteMessage(ctx, a.ChatJID, a.MessageID, a.SenderJID); err != nil {
+			if err := revoke(ctx, a.ChatJID, a.MessageID, a.SenderJID); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			return mcp.NewToolResultText("Message deleted"), nil
 		}
-		r := s.client.DeleteMessageWithScope(ctx, a.ChatJID, a.MessageID, a.SenderJID, a.Scope)
+		r := deleteWithScope(ctx, a.ChatJID, a.MessageID, a.SenderJID, a.Scope)
 		res, err := resultJSON(r)
 		if err == nil && r.Outcome != client.DeleteSent {
 			res.IsError = true
 		}
 		return res, err
-	}))
+	}
 }
 
 // -- mark_read --------------------------------------------------------------

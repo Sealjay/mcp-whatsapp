@@ -152,3 +152,28 @@ func TestDeleteMessage_Scope(t *testing.T) {
 		t.Errorf("result = %v, want a refused, irreversible outcome echoing the scope", got)
 	}
 }
+
+func TestDeleteMessage_OmittedScopeReturnsLegacySuccess(t *testing.T) {
+	const chat = "447700000001@s.whatsapp.net"
+	const message = "a1"
+	const sender = "447700000002@s.whatsapp.net"
+
+	calls := 0
+	handler := mcp.NewTypedToolHandler(deleteMessageHandler(func(_ context.Context, gotChat, gotMessage, gotSender string) error {
+		calls++
+		if gotChat != chat || gotMessage != message || gotSender != sender {
+			t.Fatalf("revoke arguments = %q, %q, %q", gotChat, gotMessage, gotSender)
+		}
+		return nil
+	}, nil))
+
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{"chat_jid": chat, "message_id": message, "sender_jid": sender}
+	res, err := handler(context.Background(), req)
+	if err != nil || res == nil || res.IsError || len(res.Content) != 1 || res.StructuredContent != nil || calls != 1 {
+		t.Fatalf("legacy revoke result = %+v, error = %v, calls = %d", res, err, calls)
+	}
+	if got, ok := res.Content[0].(mcp.TextContent); !ok || got.Text != "Message deleted" {
+		t.Fatalf("legacy success content = %+v", res.Content)
+	}
+}
