@@ -211,9 +211,6 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	}
 
 	wa := newWAClient(device, logger, redactor, cfg.LabelsEnabled)
-	if wa == nil {
-		return nil, errors.New("failed to create whatsmeow client")
-	}
 
 	// downloadMedia, sendMediaRetry and groupInfo stay nil so their callers
 	// fall back to waClient(), and isConnected and waSend resolve it on each

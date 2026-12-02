@@ -93,9 +93,6 @@ func (c *Client) RequestHistorySync(ctx context.Context, chatJID string, fromTim
 	}
 
 	historyMsg := c.waClient().BuildHistorySyncRequest(messageInfo, count)
-	if historyMsg == nil {
-		return "", fmt.Errorf("failed to build history sync request")
-	}
 
 	ownJID := c.waClient().Store.ID.ToNonAD()
 	c.log.Infof("[SYNC] Sending peer message to own JID: %s", c.redactor.JID(ownJID.String()))
