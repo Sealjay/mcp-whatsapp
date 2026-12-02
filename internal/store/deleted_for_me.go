@@ -66,8 +66,8 @@ func (s *Store) MarkDeletedForMe(ctx context.Context, chatJID, id string, delete
 	if chatJID == "" || id == "" {
 		return 0, errors.New("mark deleted for me: chat JID and message ID required")
 	}
-	s.deletedForMeMu.Lock()
-	defer s.deletedForMeMu.Unlock()
+	s.messageWriteMu.Lock()
+	defer s.messageWriteMu.Unlock()
 	forms := s.knownForms(ctx, chatJID)
 	deletedAt = deletedAt.UTC()
 	tx, err := s.db.BeginTx(ctx, nil)

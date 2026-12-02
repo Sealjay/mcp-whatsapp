@@ -48,6 +48,9 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	fs.StringVar(&addr, "addr", "", "HTTP bind address (default: 127.0.0.1:8765, env WHATSAPP_MCP_ADDR)")
 	fs.BoolVar(&allowRemote, "allow-remote", false, "allow binding to a non-loopback address")
 	fullHistoryFlag := registerFullHistory(fs)
+	archiveTypes := fs.String("archive-media", "", "archive selected incoming media: image,audio,video,document (default: off)")
+	archiveFileLimit := fs.Int64("archive-file-limit", client.DefaultArchiveFileLimit, "maximum archived file size in bytes")
+	archiveBudget := fs.Int64("archive-budget", client.DefaultArchiveBudget, "total archive budget in bytes")
 	fs.BoolVar(&readOnly, "read-only", readOnly, "exclude tools that send or mutate WhatsApp (env WHATSAPP_MCP_READ_ONLY)")
 	fs.BoolVar(&labelsEnabled, "enable-labels", labelsEnabled, "enable WhatsApp Business label sync and tools (env WHATSAPP_MCP_LABELS)")
 	if err := fs.Parse(args); err != nil {
@@ -56,6 +59,12 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	fullHistory, fullHistoryErr := resolveFullHistory(fs, *fullHistoryFlag, os.Getenv)
 	if fullHistoryErr != nil {
 		fmt.Fprintf(os.Stderr, "serve: %v\n", fullHistoryErr)
+		return 2
+	}
+
+	archiveCfg, err := client.ParseMediaArchiveConfig(*archiveTypes, *archiveFileLimit, *archiveBudget)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "serve: %v\n", err)
 		return 2
 	}
 
@@ -124,6 +133,13 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 		fmt.Fprintf(os.Stderr, "init client: %v\n", err)
 		return 1
 	}
+
+	stopArchive, err := c.StartMediaArchive(ctx, archiveCfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "media archive: %v\n", err)
+		return 1
+	}
+	defer stopArchive()
 
 	drv := newProductionDriver(c)
 

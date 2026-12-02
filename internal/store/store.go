@@ -54,9 +54,10 @@ type Message struct {
 	// WhatsApp media protobuf at receive/send time. When present, the
 	// download path uses it directly; when absent (legacy row written by
 	// an older daemon build), Download falls back to parsing URL.
-	DirectPath  string `json:"direct_path,omitempty"`
-	ChatName    string `json:"chat_name,omitempty"`
-	PhoneNumber string `json:"phone_number,omitempty"`
+	DirectPath     string `json:"direct_path,omitempty"`
+	ArchivePrivate bool   `json:"-"` // observed view-once, disappearing or already revoked media
+	ChatName       string `json:"chat_name,omitempty"`
+	PhoneNumber    string `json:"phone_number,omitempty"`
 	// Edited and Revoked report that the sender edited the message or
 	// deleted it for everyone (see ApplyEdit and ApplyRevoke).
 	Edited  bool `json:"edited,omitempty"`
@@ -109,8 +110,8 @@ type Store struct {
 	db          *sql.DB
 	whatsmeowDB *sql.DB
 	dir         string
-	// ponytail: serialize delete-marker and message writes per store; per-store lock keeps this race bounded.
-	deletedForMeMu sync.Mutex
+	// ponytail: serialize message writes, deletion markers and archive publication per store.
+	messageWriteMu sync.Mutex
 }
 
 // Open creates (if necessary) the store directory and opens both databases.
@@ -142,6 +143,10 @@ func Open(dir string) (*Store, error) {
 	if _, err := db.Exec(labelsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("apply labels schema: %w", err)
+	}
+	if _, err := db.Exec(mediaArchiveSchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("apply media archive schema: %w", err)
 	}
 	if _, err := db.Exec(transcriptsSchema); err != nil {
 		db.Close()
@@ -219,8 +224,8 @@ func (s *Store) StoreMessage(ctx context.Context, m Message, mediaKey, fileSHA25
 			}
 		}
 	}
-	s.deletedForMeMu.Lock()
-	defer s.deletedForMeMu.Unlock()
+	s.messageWriteMu.Lock()
+	defer s.messageWriteMu.Unlock()
 	markerChats, err := s.deletedForMeMarkerChats(ctx, m.ID, m.ChatJID)
 	if err != nil {
 		return err
@@ -229,16 +234,16 @@ func (s *Store) StoreMessage(ctx context.Context, m Message, mediaKey, fileSHA25
 		m.ID, m.ChatJID, m.Sender, m.Content, utcTimestampText(m.Timestamp), m.IsFromMe,
 		m.MediaType, m.Filename, m.URL, m.DirectPath, mediaKey, fileSHA256, fileEncSHA256, fileLength,
 		nullIfEmpty(m.QuotedMessageID), nullIfEmpty(m.QuotedChatJID), nullIfEmpty(m.QuotedSenderJID), nullIfEmpty(m.QuotedText),
-		quotedChatAliases[0], quotedChatAliases[1], m.ID,
+		quotedChatAliases[0], quotedChatAliases[1], m.ArchivePrivate, m.ID,
 	}
 	for _, chat := range markerChats {
 		args = append(args, chat)
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO messages
 		(id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, direct_path, media_key, file_sha256, file_enc_sha256, file_length,
-		 quoted_message_id, quoted_chat_jid, quoted_sender_jid, quoted_text, deleted_for_me_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-		 (SELECT MIN(deleted_at) FROM deleted_for_me WHERE message_id = ?21 AND chat_jid IN (?`+strings.Repeat(", ?", len(markerChats)-1)+`)))
+		 quoted_message_id, quoted_chat_jid, quoted_sender_jid, quoted_text, archive_private, deleted_for_me_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?21,
+		 (SELECT MIN(deleted_at) FROM deleted_for_me WHERE message_id = ?22 AND chat_jid IN (?`+strings.Repeat(", ?", len(markerChats)-1)+`)))
 		ON CONFLICT (id, chat_jid) DO UPDATE SET
 			sender = excluded.sender,
 			content = CASE WHEN messages.edited_at IS NULL THEN excluded.content ELSE messages.content END,
@@ -256,6 +261,7 @@ func (s *Store) StoreMessage(ctx context.Context, m Message, mediaKey, fileSHA25
 			`+quoteColumnUpdate("quoted_chat_jid")+`,
 			`+quoteColumnUpdate("quoted_sender_jid")+`,
 			`+quoteColumnUpdate("quoted_text")+`,
+			archive_private = MAX(messages.archive_private, excluded.archive_private),
 			deleted_for_me_at = COALESCE(messages.deleted_for_me_at, excluded.deleted_for_me_at)
 		WHERE messages.revoked_at IS NULL`,
 		args...,
@@ -289,6 +295,8 @@ func nullIfEmpty(s string) sql.NullString {
 
 // StoreMediaInfo updates the media columns of an existing message row.
 func (s *Store) StoreMediaInfo(id, chatJID, url, directPath string, mediaKey, fileSHA256, fileEncSHA256 []byte, fileLength uint64) error {
+	s.messageWriteMu.Lock()
+	defer s.messageWriteMu.Unlock()
 	_, err := s.db.Exec(
 		"UPDATE messages SET url = ?, direct_path = ?, media_key = ?, file_sha256 = ?, file_enc_sha256 = ?, file_length = ? WHERE id = ? AND chat_jid = ?",
 		url, directPath, mediaKey, fileSHA256, fileEncSHA256, fileLength, id, chatJID,
@@ -320,6 +328,8 @@ func (s *Store) GetMediaInfo(id, chatJID string) (mediaType, filename, url, dire
 // message, e.g. with the fresh path the phone answered after re-uploading
 // media whose old path had expired. The other media fields stay unchanged.
 func (s *Store) UpdateMediaDirectPath(id, chatJID, directPath string) error {
+	s.messageWriteMu.Lock()
+	defer s.messageWriteMu.Unlock()
 	res, err := s.db.Exec(
 		"UPDATE messages SET direct_path = ? WHERE id = ? AND chat_jid = ?",
 		directPath, id, chatJID,
@@ -472,6 +482,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	quoted_sender_jid TEXT,
 	quoted_text TEXT,
 	deleted_for_me_at TIMESTAMP,
+	archive_private INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (id, chat_jid),
 	FOREIGN KEY (chat_jid) REFERENCES chats(jid)
 );
@@ -525,6 +536,7 @@ func migrateSchema(db *sql.DB) error {
 	hasQuotedSenderJID := false
 	hasQuotedText := false
 	hasDeletedForMeAt := false
+	hasArchivePrivate := false
 	for rows.Next() {
 		var (
 			cid        int
@@ -566,6 +578,9 @@ func migrateSchema(db *sql.DB) error {
 		}
 		if name == "deleted_for_me_at" {
 			hasDeletedForMeAt = true
+		}
+		if name == "archive_private" {
+			hasArchivePrivate = true
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -619,6 +634,11 @@ func migrateSchema(db *sql.DB) error {
 	if !hasDeletedForMeAt {
 		if _, err := db.Exec("ALTER TABLE messages ADD COLUMN deleted_for_me_at TIMESTAMP"); err != nil {
 			return fmt.Errorf("add column deleted_for_me_at: %w", err)
+		}
+	}
+	if !hasArchivePrivate {
+		if _, err := db.Exec("ALTER TABLE messages ADD COLUMN archive_private INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return fmt.Errorf("add column archive_private: %w", err)
 		}
 	}
 	if err := ensurePollVoteReceivedAt(db); err != nil {

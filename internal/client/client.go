@@ -85,6 +85,7 @@ type Client struct {
 	transcribeSlots chan struct{}
 	mediaOnce       sync.Once
 	mediaSlots      chan struct{}
+	archive         *mediaArchive
 	// isConnected and waSend are wa's IsConnected and SendMessage, used by
 	// SendReply, SendReaction, polls and contact cards (waSend through the
 	// rate-limited sendMessage); tests replace them.

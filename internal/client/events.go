@@ -45,6 +45,7 @@ func (c *Client) StartEventHandler() {
 			c.handleDeleteForMe(v)
 		case *events.Connected:
 			c.log.Infof("Connected to WhatsApp")
+			c.wakeArchive()
 			c.replayPendingPollVotes(nil)
 			if c.labelsEnabled {
 				go c.maybeInitialLabelSync()
@@ -185,6 +186,8 @@ func (c *Client) handleMessage(msg *events.Message) {
 		msg.Message,
 	)
 
+	nm.msg.ArchivePrivate = nm.msg.MediaType != "" && (msg.Info.Chat == types.StatusBroadcastJID || archivePrivate(msg))
+
 	chatNameJID := msg.Info.Chat
 	if normalized, err := types.ParseJID(nm.chatJID); err == nil {
 		chatNameJID = normalized
@@ -224,6 +227,7 @@ func (c *Client) handleMessage(msg *events.Message) {
 		c.log.Warnf("Failed to store message: %s", c.redactor.Err(err))
 		return
 	}
+	c.queueArchive(ctx, nm, 0)
 	if pollOptions != nil {
 		c.replayPendingPollVotes([]string{msg.Info.Chat.String()})
 	}
@@ -254,6 +258,16 @@ func (c *Client) handleHistorySync(historySync *events.HistorySync) {
 
 	ctx := context.Background()
 	syncedCount := 0
+	var archiveBatch int64
+	type archiveTarget struct{ chat, id string }
+	var archiveRevokes []archiveTarget
+	archiveBatchComplete := true
+	if c.archive != nil {
+		c.archive.historyMu.Lock()
+		defer c.archive.historyMu.Unlock()
+		c.archive.historySeq++
+		archiveBatch = c.archive.historySeq
+	}
 	if err := c.storeHistoryPollMappings(ctx, historySync.Data); err != nil {
 		c.log.Warnf("Failed to store history PN/LID mappings: %s", c.redactor.Err(err))
 	}
@@ -264,7 +278,7 @@ func (c *Client) handleHistorySync(historySync *events.HistorySync) {
 	}
 
 	for _, conversation := range historySync.Data.Conversations {
-		if conversation.ID == nil {
+		if conversation == nil || conversation.ID == nil {
 			continue
 		}
 		rawChatJID := *conversation.ID
@@ -317,15 +331,20 @@ func (c *Client) handleHistorySync(historySync *events.HistorySync) {
 				continue
 			}
 
+			// History messages keep the wrappers live events arrive without
+			// (ephemeral, view-once, document with caption, device-sent, ...).
+			evt := (&events.Message{RawMessage: msg.Message.GetMessage(), SourceWebMsg: msg.Message}).UnwrapRaw()
+			if archiveBatch != 0 {
+				if target := c.observedArchiveRevoke(evt, rawChatJID, chatJID); target != "" {
+					archiveRevokes = append(archiveRevokes, archiveTarget{chatJID, target})
+				}
+			}
+
 			msgTS := msg.Message.GetMessageTimestamp()
 			if msgTS == 0 {
 				continue
 			}
 			timestamp := time.Unix(int64(msgTS), 0)
-
-			// History messages keep the wrappers live events arrive without
-			// (ephemeral, view-once, document with caption, device-sent, ...).
-			evt := (&events.Message{RawMessage: msg.Message.GetMessage()}).UnwrapRaw()
 
 			// Edits and deletes for everyone are queued; applying one needs
 			// its sender, which ParseWebMessage derives as for live events.
@@ -377,6 +396,13 @@ func (c *Client) handleHistorySync(historySync *events.HistorySync) {
 				isGroup, isFromMe, ownID,
 				msgID, timestamp, evt.Message,
 			)
+			if nm.msg.MediaType != "" {
+				// The conversation's latest enabled timer can cover messages
+				// without a wrapper, starting when the setting took effect.
+				disappearing := conversation.GetEphemeralExpiration() != 0 &&
+					int64(msgTS) >= conversation.GetEphemeralSettingTimestamp()
+				nm.msg.ArchivePrivate = jid == types.StatusBroadcastJID || disappearing || archivePrivate(evt)
+			}
 			// Poll votes are signals with no content: tally them through the
 			// same path as live votes instead of storing a message row.
 			if evt.Message.GetPollUpdateMessage() != nil {
@@ -410,6 +436,7 @@ func (c *Client) handleHistorySync(historySync *events.HistorySync) {
 				c.log.Warnf("Failed to store history message: %s", c.redactor.Err(err))
 				continue
 			}
+			c.queueArchive(ctx, nm, archiveBatch)
 			syncedCount++
 			if pollOptions != nil {
 				votes = append(votes, c.aggregatedPollVotes(msg.Message, msgID, chatJID, isGroup, ownID, timestamp)...)
@@ -442,10 +469,24 @@ func (c *Client) handleHistorySync(historySync *events.HistorySync) {
 			return changes[i].ch.at.Before(changes[j].ch.at)
 		})
 		for _, p := range changes {
-			c.applyChange(ctx, chatJID, jid, p.who, p.ch)
+			if err := c.applyChange(ctx, chatJID, jid, p.who, p.ch); err != nil && p.ch.revoke {
+				archiveBatchComplete = false
+			}
 		}
 	}
 
+	if archiveBatch != 0 {
+		for _, target := range archiveRevokes {
+			if err := c.store.ProtectMediaArchive(ctx, target.chat, target.id); err != nil {
+				c.log.Warnf("Failed to protect revoked archive media: %s", c.redactor.Err(err))
+				archiveBatchComplete = false
+			}
+		}
+		if err := c.store.FinishMediaArchiveBatch(ctx, archiveBatch, archiveBatchComplete); err != nil {
+			c.log.Warnf("Failed to finish media archive batch: %s", c.redactor.Err(err))
+		}
+		c.wakeArchive()
+	}
 	if len(historySync.Data.GetPhoneNumberToLidMappings()) > 0 {
 		c.replayPendingPollVotes(nil)
 	}
@@ -671,7 +712,7 @@ func extractMediaInfo(msg *waProto.Message) (mediaType, filename, url, directPat
 			aud.GetMediaKey(), aud.GetFileSHA256(), aud.GetFileEncSHA256(), aud.GetFileLength()
 	}
 	if doc := msg.GetDocumentMessage(); doc != nil {
-		fname := security.SafeFilename(doc.GetFileName())
+		fname := security.SafeFilenameOr(doc.GetFileName(), generatedMediaFilename("document", doc.GetFileSHA256(), ""))
 		return "document", fname,
 			doc.GetURL(), doc.GetDirectPath(),
 			doc.GetMediaKey(), doc.GetFileSHA256(), doc.GetFileEncSHA256(), doc.GetFileLength()

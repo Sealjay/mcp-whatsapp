@@ -60,6 +60,8 @@ func (s *Store) ApplyEdit(ctx context.Context, chatJID, id string, author Author
 // never removes a message. Reports whether a row changed; revoking an already
 // revoked message changes nothing.
 func (s *Store) ApplyRevoke(ctx context.Context, chatJID, id string, author Author, revokedAt time.Time) (bool, error) {
+	s.messageWriteMu.Lock()
+	defer s.messageWriteMu.Unlock()
 	who, whoArgs := author.clause()
 	args := append([]any{utcTimestampText(revokedAt.UTC()), id, chatJID}, whoArgs...)
 	res, err := s.db.ExecContext(ctx, `

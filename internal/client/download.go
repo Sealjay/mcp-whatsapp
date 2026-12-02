@@ -73,6 +73,12 @@ func (c *Client) DownloadWithMediaRetry(ctx context.Context, messageID, chatJID,
 }
 
 func (c *Client) download(ctx context.Context, messageID, chatJID, outputPath string, mediaRetry bool) DownloadResult {
+	return c.downloadCachedMedia(ctx, messageID, chatJID, outputPath, mediaRetry, nil)
+}
+
+// Archive jobs use the same plain download, with a persisted reservation and
+// a final privacy check before publishing the verified file.
+func (c *Client) downloadCachedMedia(ctx context.Context, messageID, chatJID, outputPath string, mediaRetry bool, archive *archiveDownload) DownloadResult {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 
@@ -98,6 +104,14 @@ func (c *Client) download(ctx context.Context, messageID, chatJID, outputPath st
 		return DownloadResult{
 			Success: false,
 			Message: fmt.Sprintf("failed to find message: %v", err),
+		}
+	}
+	if archive != nil {
+		if mediaType != archive.job.MediaType || filename != archive.job.Filename || fileLength != uint64(archive.job.Size) {
+			return archive.failure(store.ErrMediaArchiveIneligible)
+		}
+		if err := archive.check(ctx, c.store, fileSHA256, url, directPath); err != nil {
+			return archive.failure(err)
 		}
 	}
 	if mediaType == "" {
@@ -134,36 +148,34 @@ func (c *Client) download(ctx context.Context, messageID, chatJID, outputPath st
 		}
 	}
 
-	storeDir, err := filepath.Abs(c.store.Dir())
+	localPath, err := mediaCachePath(c.store.Dir(), chatJID, messageID, filename)
 	if err != nil {
-		return DownloadResult{Success: false, Message: fmt.Sprintf("resolve store dir: %v", err)}
+		return DownloadResult{Success: false, Message: err.Error()}
 	}
-	storeDir = filepath.Clean(storeDir)
-	chatDir := filepath.Clean(filepath.Join(storeDir, strings.ReplaceAll(chatJID, ":", "_")))
-	if !strings.HasPrefix(chatDir, storeDir+string(filepath.Separator)) {
-		return DownloadResult{Success: false, Message: "invalid chat directory: path escapes store"}
-	}
-	messageDir := filepath.Join(chatDir, hex.EncodeToString([]byte(messageID)))
+	messageDir := filepath.Dir(localPath)
 	if err := os.MkdirAll(messageDir, 0o700); err != nil {
 		return DownloadResult{Success: false, Message: fmt.Sprintf("failed to create chat directory: %v", err)}
 	}
 
-	safeName := security.SafeFilename(filename)
-	localPath := filepath.Join(messageDir, safeName)
-	absPath, err := filepath.Abs(localPath)
-	if err != nil {
-		return DownloadResult{Success: false, Message: fmt.Sprintf("failed to get absolute path: %v", err)}
-	}
-
 	// Short-circuit if we already have the file in cache. If output_path is
 	// set, copy it there from the cache and return the output path instead.
-	if _, statErr := os.Stat(localPath); statErr == nil {
+	stat := os.Stat
+	if archive != nil {
+		stat = os.Lstat
+	}
+	if info, statErr := stat(localPath); statErr == nil {
+		if archive != nil && !info.Mode().IsRegular() {
+			return archive.failure(store.ErrMediaArchiveIneligible)
+		}
 		if err := validateCachedMedia(localPath, fileLength, fileSHA256); err == nil {
 			if err := c.refuseDeletedForMe(ctx, messageID, chatJID); err != nil {
 				return DownloadResult{Success: false, Message: "media unavailable: " + err.Error()}
 			}
-			return finalizeDownload(localPath, absPath, resolvedOutput, mediaType, filename)
+			return finalizeDownload(localPath, localPath, resolvedOutput, mediaType, filename)
 		} else {
+			if archive != nil {
+				return archive.failure(store.ErrMediaArchiveIneligible)
+			}
 			c.log.Warnf("Ignoring invalid cached media for message %s: %s", c.redactor.MsgID(messageID), c.redactor.Err(err))
 		}
 	} else if !errors.Is(statErr, os.ErrNotExist) {
@@ -177,7 +189,9 @@ func (c *Client) download(ctx context.Context, messageID, chatJID, outputPath st
 		return DownloadResult{Success: false, Message: fmt.Sprintf("media exceeds download limit of %d bytes", maxMediaBytes)}
 	}
 
-	c.log.Infof("Attempting to download media for message %s in chat %s...", c.redactor.MsgID(messageID), c.redactor.JID(chatJID))
+	if archive == nil {
+		c.log.Infof("Attempting to download media for message %s in chat %s...", c.redactor.MsgID(messageID), c.redactor.JID(chatJID))
+	}
 
 	var waMediaType whatsmeow.MediaType
 	switch mediaType {
@@ -203,11 +217,18 @@ func (c *Client) download(ctx context.Context, messageID, chatJID, outputPath st
 		MediaType:     waMediaType,
 	}
 
-	stage, err := os.CreateTemp(messageDir, ".download-*")
+	var stage *os.File
+	if archive == nil {
+		stage, err = os.CreateTemp(messageDir, ".download-*")
+	} else {
+		stage, err = os.OpenFile(archiveStagePath(c.store.Dir(), archive.job.ID), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	}
 	if err != nil {
 		return DownloadResult{Success: false, Message: fmt.Sprintf("failed to stage media: %v", err)}
 	}
-	defer os.Remove(stage.Name())
+	if archive == nil {
+		defer os.Remove(stage.Name())
+	}
 	defer stage.Close()
 	err = c.fetchMedia(ctx, downloader, stage)
 	var retriedDirectPath string
@@ -225,6 +246,9 @@ func (c *Client) download(ctx context.Context, messageID, chatJID, outputPath st
 		err = c.fetchMedia(ctx, downloader, stage)
 	}
 	if err != nil {
+		if archive != nil {
+			return archive.failure(err)
+		}
 		return DownloadResult{Success: false, Message: fmt.Sprintf("failed to download media: %v", err)}
 	}
 
@@ -237,7 +261,13 @@ func (c *Client) download(ctx context.Context, messageID, chatJID, outputPath st
 	if err := stage.Close(); err != nil {
 		return DownloadResult{Success: false, Message: fmt.Sprintf("failed to close staged media: %v", err)}
 	}
-	if err := os.Rename(stage.Name(), localPath); err != nil {
+	if archive != nil {
+		if err := archive.publish(ctx, c, stage.Name(), localPath, url, directPath); err != nil {
+			return archive.failure(err)
+		}
+		return finalizeDownload(localPath, localPath, "", mediaType, filename)
+	}
+	if err := c.publishManualMedia(stage.Name(), localPath); err != nil {
 		return DownloadResult{Success: false, Message: fmt.Sprintf("failed to save media file: %v", err)}
 	}
 	if retriedDirectPath != "" {
@@ -250,7 +280,29 @@ func (c *Client) download(ctx context.Context, messageID, chatJID, outputPath st
 	if err := c.refuseDeletedForMe(ctx, messageID, chatJID); err != nil {
 		return DownloadResult{Success: false, Message: "media unavailable: " + err.Error()}
 	}
-	return finalizeDownload(localPath, absPath, resolvedOutput, mediaType, filename)
+	return finalizeDownload(localPath, localPath, resolvedOutput, mediaType, filename)
+}
+
+// mediaCachePath follows the established layout used by explicit downloads
+// and automatic archive reservations, including restart recovery.
+func mediaCachePath(storeDir, chatJID, messageID, filename string) (string, error) {
+	storeDir, err := filepath.Abs(storeDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve store dir: %w", err)
+	}
+	chatDir := filepath.Clean(filepath.Join(storeDir, strings.ReplaceAll(chatJID, ":", "_")))
+	if !strings.HasPrefix(chatDir, storeDir+string(filepath.Separator)) {
+		return "", errors.New("invalid chat directory: path escapes store")
+	}
+	return filepath.Join(chatDir, hex.EncodeToString([]byte(messageID)), security.SafeFilename(filename)), nil
+}
+
+func (c *Client) publishManualMedia(stage, destination string) error {
+	if c.archive != nil {
+		c.archive.publishMu.Lock()
+		defer c.archive.publishMu.Unlock()
+	}
+	return os.Rename(stage, destination)
 }
 
 // fetchMedia stages verified media without bringing the CDN response into memory.
