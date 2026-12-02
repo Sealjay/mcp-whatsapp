@@ -48,7 +48,8 @@ func (c *Client) SendMediaWithOptions(ctx context.Context, opts SendMediaOptions
 
 // send is the unified implementation shared by Send and SendMediaWithOptions.
 func (c *Client) send(ctx context.Context, recipient, message, mediaPath string, viewOnce bool) SendResult {
-	if !c.waClient().IsConnected() {
+	wa := c.waClient()
+	if !wa.IsConnected() {
 		return SendResult{Success: false, Message: "Not connected to WhatsApp"}
 	}
 
@@ -61,30 +62,40 @@ func (c *Client) send(ctx context.Context, recipient, message, mediaPath string,
 		return SendResult{Success: false, Message: err.Error()}
 	}
 
-	// Detect disappearing timer for group chats; direct chats default to 0.
-	msg := &waProto.Message{
-		MessageContextInfo: c.ephemeralContextInfo(ctx, recipientJID),
-	}
+	return c.sendPrepared(ctx, wa, recipientJID, SendMediaOptions{
+		Recipient: recipient, Caption: message, MediaPath: mediaPath, ViewOnce: viewOnce,
+	}, false)
+}
 
-	if mediaPath != "" {
-		if err := c.attachMedia(ctx, msg, mediaPath, message, viewOnce); err != nil {
-			return SendResult{Success: false, Message: err.Error()}
+// sendPrepared is shared by direct sends and single-use transfer admissions.
+// Both paths charge the limiter before reaching here.
+func (c *Client) sendPrepared(ctx context.Context, wa *whatsmeow.Client, recipient types.JID, opts SendMediaOptions, transfer bool) SendResult {
+	msg := &waProto.Message{MessageContextInfo: c.ephemeralContextInfoWith(ctx, wa, recipient)}
+	if opts.MediaPath != "" {
+		if err := c.attachMedia(ctx, wa, msg, opts.MediaPath, opts.Caption, opts.ViewOnce); err != nil {
+			if transfer {
+				return SendResult{Message: "Could not prepare or upload the attachment to WhatsApp"}
+			}
+			return SendResult{Message: err.Error()}
 		}
 	} else {
-		msg.Conversation = proto.String(message)
+		msg.Conversation = proto.String(opts.Caption)
 	}
 
-	resp, err := c.waClient().SendMessage(ctx, recipientJID, msg)
+	if transfer && (!c.validTransferSession(wa) || ctx.Err() != nil) {
+		return SendResult{Message: "WhatsApp session or upload no longer available"}
+	}
+	resp, err := wa.SendMessage(ctx, recipient, msg)
 	if err != nil {
-		return SendResult{Success: false, Message: fmt.Sprintf("Error sending message: %v", err)}
+		if transfer {
+			return SendResult{Message: "WhatsApp send outcome is unknown. Check the chat before trying again."}
+		}
+		return SendResult{Message: fmt.Sprintf("Error sending message: %v", err)}
 	}
-
-	// Cache the sent message so local history stays complete.
-	c.persistSent(ctx, recipientJID, resp.ID, message, mediaPath, msg)
-
+	c.persistSent(ctx, recipient, resp.ID, opts.Caption, opts.MediaPath, msg)
 	return SendResult{
 		Success: true,
-		Message: fmt.Sprintf("Message sent to %s", recipient),
+		Message: fmt.Sprintf("Message sent to %s", opts.Recipient),
 		ID:      resp.ID,
 	}
 }
@@ -128,10 +139,14 @@ func (c *Client) sendMessage(ctx context.Context, to types.JID, msg *waProto.Mes
 // disappearing-message timer for chat, or nil if chat isn't a group,
 // GetGroupInfo fails, or no timer is set. Shared by send and SendReply.
 func (c *Client) ephemeralContextInfo(ctx context.Context, chat types.JID) *waProto.MessageContextInfo {
+	return c.ephemeralContextInfoWith(ctx, c.waClient(), chat)
+}
+
+func (c *Client) ephemeralContextInfoWith(ctx context.Context, wa *whatsmeow.Client, chat types.JID) *waProto.MessageContextInfo {
 	if chat.Server != "g.us" {
 		return nil
 	}
-	gi, err := c.waClient().GetGroupInfo(ctx, chat)
+	gi, err := wa.GetGroupInfo(ctx, chat)
 	if err != nil || gi.DisappearingTimer == 0 {
 		return nil
 	}
@@ -178,7 +193,7 @@ func parseRecipient(recipient string) (types.JID, error) {
 // When viewOnce is true, the resulting Image/Video/Audio submessage is flagged
 // as view-once. DocumentMessage has no view-once support in WhatsApp clients,
 // so the flag is silently ignored for documents.
-func (c *Client) attachMedia(ctx context.Context, msg *waProto.Message, mediaPath, caption string, viewOnce bool) error {
+func (c *Client) attachMedia(ctx context.Context, wa *whatsmeow.Client, msg *waProto.Message, mediaPath, caption string, viewOnce bool) error {
 	safePath, err := c.ValidateMediaPath(mediaPath)
 	if err != nil {
 		return fmt.Errorf("media_path rejected: %w", err)
@@ -190,7 +205,7 @@ func (c *Client) attachMedia(ctx context.Context, msg *waProto.Message, mediaPat
 
 	mediaType, mimeType := mediaTypeFromExt(safePath)
 
-	resp, err := c.waClient().Upload(ctx, mediaData, mediaType)
+	resp, err := wa.Upload(ctx, mediaData, mediaType)
 	if err != nil {
 		return fmt.Errorf("Error uploading media: %v", err)
 	}

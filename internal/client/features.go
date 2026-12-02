@@ -9,6 +9,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
 	wmstore "go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
@@ -49,7 +50,11 @@ func (c *Client) MarkRead(ctx context.Context, chatJID string, messageIDs []stri
 // MarkChatRead acks recent incoming messages in a chat so the phone stops
 // showing unread badges. Returns the number of messages acked.
 func (c *Client) MarkChatRead(ctx context.Context, chatJID string, limit int) (int, error) {
-	if !c.waClient().IsConnected() {
+	return c.markChatRead(ctx, c.waClient(), chatJID, limit)
+}
+
+func (c *Client) markChatRead(ctx context.Context, wa *whatsmeow.Client, chatJID string, limit int) (int, error) {
+	if !wa.IsConnected() {
 		return 0, errors.New("not connected to WhatsApp")
 	}
 	chat, err := types.ParseJID(chatJID)
@@ -80,7 +85,7 @@ func (c *Client) MarkChatRead(ctx context.Context, chatJID string, limit int) (i
 				sender = types.JID{User: senderRaw, Server: types.DefaultUserServer}
 			}
 		}
-		if err := c.waClient().MarkRead(ctx, ids, time.Now(), chat, sender); err != nil {
+		if err := wa.MarkRead(ctx, ids, time.Now(), chat, sender); err != nil {
 			return count, fmt.Errorf("mark read (sender=%s): %w", senderRaw, err)
 		}
 		count += len(ids)

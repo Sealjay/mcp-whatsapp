@@ -415,6 +415,10 @@ func validateCachedMedia(path string, fileLength uint64, fileSHA256 []byte) erro
 		return err
 	}
 	defer f.Close()
+	return verifyOpenMedia(f, fileLength, fileSHA256)
+}
+
+func verifyOpenMedia(f *os.File, fileLength uint64, fileSHA256 []byte) error {
 	info, err := f.Stat()
 	if err != nil {
 		return err

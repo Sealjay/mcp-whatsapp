@@ -18,6 +18,7 @@ import (
 	mcpsrv "github.com/sealjay/mcp-whatsapp/internal/mcp"
 	"github.com/sealjay/mcp-whatsapp/internal/security"
 	"github.com/sealjay/mcp-whatsapp/internal/store"
+	"github.com/sealjay/mcp-whatsapp/internal/transfer"
 )
 
 func runServe(storeDir string, redactor *security.Redactor, args []string) int {
@@ -45,6 +46,7 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	}
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
+	transferAddr := fs.String("transfer-addr", "", "enable a private transfer listener at this literal loopback address")
 	fs.StringVar(&addr, "addr", "", "HTTP bind address (default: 127.0.0.1:8765, env WHATSAPP_MCP_ADDR)")
 	fs.BoolVar(&allowRemote, "allow-remote", false, "allow binding to a non-loopback address")
 	fullHistoryFlag := registerFullHistory(fs)
@@ -84,6 +86,13 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 			fmt.Fprintln(os.Stderr, "-allow-remote requires WHATSAPP_MCP_TOKEN to be set in the environment")
 			return 2
 		}
+	}
+
+	transferToken := os.Getenv("WHATSAPP_MCP_TRANSFER_BACKEND_TOKEN")
+	if *transferAddr != "" && (!transfer.IsLoopbackLiteral(*transferAddr) || transferToken == "" ||
+		transferToken == authToken || transferToken == os.Getenv("WHATSAPP_MCP_TRANSFER_TOKEN")) {
+		fmt.Fprintln(os.Stderr, "serve: -transfer-addr requires a literal loopback address and a distinct WHATSAPP_MCP_TRANSFER_BACKEND_TOKEN")
+		return 2
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -169,11 +178,44 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	}
 	d.SetMCPMount(mcpServer.AttachHTTP)
 
+	var transferErr <-chan error
+	if *transferAddr != "" {
+		staging, err := transfer.PrepareUploadStaging(allowedMediaRoot, absStore)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "private transfer staging: %v\n", err)
+			return 1
+		}
+		ln, err := net.Listen("tcp", *transferAddr)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "private transfer listener: %v\n", err)
+			return 1
+		}
+		done := make(chan error, 1)
+		transferErr = done
+		handler := transfer.NewBackend(c, transferToken, staging, !readOnly)
+		go func() {
+			err := runTransferHTTP(ctx, ln, handler)
+			if err != nil {
+				cancel()
+			}
+			done <- err
+		}()
+		fmt.Fprintf(os.Stderr, "private transfer listener on http://%s\n", ln.Addr())
+	}
+
 	fmt.Fprintf(os.Stderr, "whatsapp-mcp listening on http://%s (MCP at /mcp, pairing at /pair)\n", addr)
 	if !c.IsLoggedIn() {
 		fmt.Fprintf(os.Stderr, "unpaired: open http://%s/pair to scan QR\n", addr)
 	}
-	if err := d.Run(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	runErr := d.Run(ctx)
+	cancel()
+	if transferErr != nil {
+		if err := <-transferErr; err != nil {
+			fmt.Fprintf(os.Stderr, "private transfer listener: %v\n", err)
+			return 1
+		}
+	}
+	if err := runErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintf(os.Stderr, "daemon: %v\n", err)
 		return 1
 	}

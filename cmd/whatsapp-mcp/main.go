@@ -3,6 +3,7 @@
 //
 //	login  — one-shot interactive QR pairing (writes session to store/whatsapp.db)
 //	serve  — long-running HTTP daemon: serves MCP at /mcp and pairing UI at /pair
+//	transfer — optional HTTPS-facing media transfer adapter
 //	smoke  — non-interactive boot-check used by CI (no network, no listener)
 package main
 
@@ -28,6 +29,7 @@ Usage:
 Commands:
   login   Pair this device with your WhatsApp account via QR code (terminal)
   serve   Run the always-on HTTP MCP daemon (tracks events + serves MCP on 127.0.0.1:8765)
+  transfer  Run the optional transfer adapter behind an HTTPS reverse proxy
   smoke   Non-interactive boot check (CI): opens store + builds MCP server without connecting
   healthcheck  Probe local daemon readiness (for container health checks)
   help    Show this help
@@ -41,6 +43,7 @@ Serve-specific flags (after 'serve'):
   -addr host:port   HTTP bind address (default: 127.0.0.1:8765, env WHATSAPP_MCP_ADDR)
   -allow-remote     Allow binding to a non-loopback address (dangerous)
   -archive-media   Comma-separated image,audio,video,document types (default: off)
+  -transfer-addr    Enable the private transfer listener on a literal loopback address
 Pairing flag (after 'login' or 'serve'; only affects a new pairing):
   -full-history     Ask the phone for a full history sync (env WHATSAPP_MCP_FULL_HISTORY)
   -read-only        Exclude WhatsApp mutation tools (env WHATSAPP_MCP_READ_ONLY)
@@ -95,6 +98,8 @@ func main() {
 		code = runLogin(storeDir, redactor, rest)
 	case "serve":
 		code = runServe(storeDir, redactor, rest)
+	case "transfer":
+		code = runTransfer(rest)
 	case "smoke":
 		code = runSmoke(storeDir, redactor, rest)
 	case "healthcheck":

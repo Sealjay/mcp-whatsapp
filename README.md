@@ -108,6 +108,45 @@ Restart the client after changing its configuration.
 
 Ask the client to call `get_status` (connection and pairing state) and `list_chats`. An empty chat list straight after pairing can mean initial history has not arrived yet. Keep the phone online and the daemon running to receive history and new messages. You can then explicitly request more history with `request_sync`: it needs a connected client and at least one cached message in the target chat, runs asynchronously and cannot bootstrap an empty cache.
 
+### Remote media transfer (opt-in)
+
+Use `whatsapp-mcp transfer` when an MCP client can handle HTTPS links but cannot access the daemon's files. It serves its own bearer-authenticated MCP endpoint and talks to a separate loopback listener on `serve`. Connect existing MCP clients to their usual endpoint.
+
+Generate two distinct tokens with `openssl rand -hex 32`. Put the backend token in the environment of both processes as `WHATSAPP_MCP_TRANSFER_BACKEND_TOKEN`. Put the public token in the adapter environment as `WHATSAPP_MCP_TRANSFER_TOKEN` and configure it as the MCP client's bearer token.
+
+```bash
+./bin/whatsapp-mcp serve -transfer-addr 127.0.0.1:8766
+./bin/whatsapp-mcp transfer -origin https://whatsapp-transfer.example.org \
+  -source-hosts downloads.example.org
+```
+
+Start `serve` first. The adapter listens on `127.0.0.1:8767` by default. Terminate TLS at a reverse proxy and route only `/mcp` and `/media/` to that port. Connect the client to `https://whatsapp-transfer.example.org/mcp`. Keep the private listener on loopback. Run the adapter without permissions to read the daemon's store or media root.
+
+For Nginx, use the following locations in the HTTPS virtual host. Keep the upstream Host on the loopback address for MCP's localhost protection. Disable proxy buffering and ensure load balancers, proxies and request tracing omit media tokens and authorisation headers.
+
+```nginx
+location = /mcp {
+    proxy_pass http://127.0.0.1:8767;
+    proxy_set_header Host 127.0.0.1:8767;
+    proxy_read_timeout 245s;
+    access_log off;
+    error_log /dev/null;
+}
+
+location /media/ {
+    proxy_pass http://127.0.0.1:8767;
+    proxy_set_header Host 127.0.0.1:8767;
+    proxy_read_timeout 245s;
+    proxy_buffering off;
+    proxy_cache off;
+    access_log off;
+    error_log /dev/null;
+}
+```
+
+- **Export.** Call `create_media_link(chat_jid, message_id)` using IDs from `list_messages`. It returns `url`, `expires_at`, `filename` and `size` in bytes. Give the URL to the HTTP importer. Anyone holding it can check metadata with `HEAD` and redeem it with one full `GET` without a bearer header. Range requests receive the full attachment. A GET that starts sending bytes spends the link even if the recipient disconnects. Links expire in five minutes and become invalid after deletion, logout or a restart of either process. The adapter holds up to 128 pending links and serves up to two downloads at a time. Prepare a new link if the previous one expired or was spent. Preparation can ask your phone to recover an expired WhatsApp CDN URL.
+- **Import.** Call `send_file_from_url(recipient, source_url, caption?, view_once?, mark_chat_read?)` with a direct HTTPS download URL. Use exact approved DNS hosts on port 443. Every redirect must meet the same rules and resolve only to public addresses. The limit is three redirects, 30 seconds for the fetch, 32 MiB per attachment and two concurrent imports. The daemon reserves each send through the normal rate limiter before any source request. It stages files privately under its media root and clears any interrupted uploads for that store on restart. If a send is interrupted, check the chat before trying again. The tool is available when a source-host list is configured and `serve` permits sends. If you start the adapter in read-only mode, restart it after enabling sends. Omit `-source-hosts` for an export-only adapter.
+
 ## Tools
 
 The default set is 43 tools grouped by purpose. `-enable-labels` adds four read-only WhatsApp Business tools (47 total).
