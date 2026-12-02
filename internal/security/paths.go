@@ -100,13 +100,22 @@ func ValidateOutputPath(userPath, allowedRoot string) (string, error) {
 // a timestamped fallback of the form "document_YYYYMMDD_HHMMSS". Matches
 // the old whatsapp-bridge behaviour.
 func SafeFilename(raw string) string {
+	if filename := SafeFilenameOr(raw, ""); filename != "" {
+		return filename
+	}
+	return fallbackFilename()
+}
+
+// SafeFilenameOr sanitises an observed filename and uses a caller-supplied
+// safe basename when no valid filename is available.
+func SafeFilenameOr(raw, fallback string) string {
 	if strings.ContainsRune(raw, '\x00') {
-		return fallbackFilename()
+		return fallback
 	}
 	base := filepath.Base(raw)
 	switch base {
 	case "", ".", "..", "/":
-		return fallbackFilename()
+		return fallback
 	}
 	sanitised := strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' {
@@ -115,7 +124,7 @@ func SafeFilename(raw string) string {
 		return r
 	}, base)
 	if strings.TrimSpace(sanitised) == "" {
-		return fallbackFilename()
+		return fallback
 	}
 	return sanitised
 }

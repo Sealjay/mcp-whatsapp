@@ -81,7 +81,7 @@ func (c *Client) messageChangeOf(ctx context.Context, m *waProto.Message, evt *e
 // (the normalised form of chat). It changes only a message the changer may
 // change (see changeAuthor); edits and revokes of messages that are not
 // cached are ignored, as the original's timestamp is unknown.
-func (c *Client) applyChange(ctx context.Context, chatJID string, chat types.JID, who changer, ch messageChange) {
+func (c *Client) applyChange(ctx context.Context, chatJID string, chat types.JID, who changer, ch messageChange) error {
 	kind := "edit"
 	if ch.revoke {
 		kind = "revoke"
@@ -91,7 +91,7 @@ func (c *Client) applyChange(ctx context.Context, chatJID string, chat types.JID
 	if !ok {
 		c.log.Warnf("Ignoring %s of %s in %s: it deletes another sender's message and does not come from a group admin",
 			kind, c.redactor.MsgID(id), c.redactor.JID(chatJID))
-		return
+		return nil
 	}
 
 	var (
@@ -104,7 +104,7 @@ func (c *Client) applyChange(ctx context.Context, chatJID string, chat types.JID
 		content, ok := editedText(ch.content)
 		if !ok {
 			c.log.Debugf("Ignoring edit of %s in %s: no text in the edited message", c.redactor.MsgID(id), c.redactor.JID(chatJID))
-			return
+			return nil
 		}
 		applied, err = c.store.ApplyEdit(ctx, chatJID, id, author, content, ch.at)
 	}
@@ -117,6 +117,7 @@ func (c *Client) applyChange(ctx context.Context, chatJID string, chat types.JID
 		c.log.Debugf("No cached message %s in %s for this %s (unknown, from someone else, revoked or edited later)",
 			c.redactor.MsgID(id), c.redactor.JID(chatJID), kind)
 	}
+	return err
 }
 
 // changeAuthor returns whose message ch may change, given who sent it.
