@@ -257,7 +257,7 @@ func (b *backend) upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid attachment filename", http.StatusBadRequest)
 		return
 	}
-	name := security.SafeFilename(string(raw))
+	name := filepath.Base(security.SafeFilename(string(raw)))
 	if !filepath.IsLocal(name) {
 		name = "attachment"
 	}
@@ -267,8 +267,13 @@ func (b *backend) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, name)
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		http.Error(w, "cannot open staging directory", http.StatusInternalServerError)
+		return
+	}
+	defer root.Close()
+	file, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		http.Error(w, "cannot stage attachment", http.StatusInternalServerError)
 		return
@@ -289,7 +294,7 @@ func (b *backend) upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "upload admission expired or invalid", http.StatusConflict)
 		return
 	}
-	writeBackendJSON(w, admission.send.Send(r.Context(), path))
+	writeBackendJSON(w, admission.send.Send(r.Context(), filepath.Join(dir, name)))
 }
 
 func (b *backend) prune(now time.Time) {
