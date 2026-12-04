@@ -4,6 +4,7 @@ package mcp
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/mark3labs/mcp-go/server"
 
@@ -27,6 +28,20 @@ type Server struct {
 	cache         pairingCache
 	readOnly      bool
 	labelsEnabled bool
+	// allow restricts every tool and resource to these chats; nil = all chats.
+	allow *chatAllowlist
+}
+
+// Options configures NewServerWithOptions.
+type Options struct {
+	// ReadOnly excludes tools that can mutate the WhatsApp account.
+	ReadOnly bool
+	// LabelsEnabled registers the WhatsApp Business label tools.
+	LabelsEnabled bool
+	// AllowedChats, when non-empty, restricts every tool and resource to these
+	// chats (canonical JIDs from ParseChatAllowlist) and removes account-wide
+	// tools. Empty means no restriction.
+	AllowedChats []string
 }
 
 // NewServer constructs an MCP server with all tools registered against the
@@ -37,30 +52,45 @@ type Server struct {
 var Version = "dev"
 
 func NewServer(c *client.Client, cache pairingCache, labelsEnabled bool) *Server {
-	return newServer(c, cache, false, labelsEnabled)
+	return NewServerWithOptions(c, cache, Options{LabelsEnabled: labelsEnabled})
 }
 
 // NewReadOnlyServer excludes tools that can mutate the WhatsApp account.
 func NewReadOnlyServer(c *client.Client, cache pairingCache, labelsEnabled bool) *Server {
-	return newServer(c, cache, true, labelsEnabled)
+	return NewServerWithOptions(c, cache, Options{ReadOnly: true, LabelsEnabled: labelsEnabled})
 }
 
-func newServer(c *client.Client, cache pairingCache, readOnly, labelsEnabled bool) *Server {
-	instructions := ""
-	if readOnly {
-		instructions = "This server is in read-only mode: tools cannot send messages or mutate the WhatsApp account. Downloads and history requests can still retrieve data and write the local cache. An explicit media download may ask your own phone to re-upload an expired attachment; it never notifies the sender or chat. Pairing remains an operator action through /pair."
+// NewServerWithOptions constructs an MCP server with the given modes.
+func NewServerWithOptions(c *client.Client, cache pairingCache, o Options) *Server {
+	var instructions []string
+	if o.ReadOnly {
+		instructions = append(instructions, "This server is in read-only mode: tools cannot send messages or mutate the WhatsApp account. Downloads and history requests can still retrieve data and write the local cache. An explicit media download may ask your own phone to re-upload an expired attachment; it never notifies the sender or chat. Pairing remains an operator action through /pair.")
 	}
-	mcpSrv := server.NewMCPServer(
+	if len(o.AllowedChats) > 0 {
+		instructions = append(instructions, "This server is restricted to an allowlist of chats chosen by its operator: list and search tools return only those chats, tools that target any other chat are refused, and account-wide tools (blocklist, privacy, status message, presence, creating or joining groups, labels) are unavailable. Use list_chats to see which chats are available.")
+	}
+	s := &Server{client: c, cache: cache, readOnly: o.ReadOnly, labelsEnabled: o.LabelsEnabled}
+	if len(o.AllowedChats) > 0 {
+		s.allow = &chatAllowlist{entries: append([]string(nil), o.AllowedChats...)}
+		if c != nil && c.Store() != nil {
+			s.allow.resolver = c.Store()
+		}
+	}
+	s.mcp = server.NewMCPServer(
 		"whatsapp",
 		Version,
 		server.WithToolCapabilities(true),
-		server.WithInstructions(instructions),
+		server.WithInstructions(strings.Join(instructions, "\n\n")),
+		server.WithToolHandlerMiddleware(s.chatAllowlistMiddleware),
 	)
-	s := &Server{client: c, mcp: mcpSrv, cache: cache, readOnly: readOnly, labelsEnabled: labelsEnabled}
 	s.registerTools()
-	if readOnly {
-		for name := range s.mcp.ListTools() {
-			if !readOnlyToolAccess[name] {
+	for name := range s.mcp.ListTools() {
+		if o.ReadOnly && !readOnlyToolAccess[name] {
+			s.mcp.DeleteTools(name)
+			continue
+		}
+		if s.allow != nil {
+			if p, ok := chatToolPolicy[name]; !ok || p == chatDenied {
 				s.mcp.DeleteTools(name)
 			}
 		}

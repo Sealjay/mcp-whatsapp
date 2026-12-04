@@ -92,6 +92,11 @@ func (s *Server) registerListGroups() {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
+		if s.allow != nil {
+			if js, err = s.filterGroupsJSON(ctx, js); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+		}
 		return mcp.NewToolResultText(js), nil
 	})
 }

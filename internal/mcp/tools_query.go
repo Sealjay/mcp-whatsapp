@@ -43,6 +43,15 @@ func (s *Server) registerSearchContacts() {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
+		if s.allow != nil {
+			kept := contacts[:0]
+			for _, c := range contacts {
+				if s.allow.Allows(ctx, c.JID) {
+					kept = append(kept, c)
+				}
+			}
+			contacts = kept
+		}
 		return resultJSON(contacts)
 	}))
 }
@@ -107,6 +116,12 @@ func (s *Server) registerListMessages() {
 			ContextBefore:  ctxBefore,
 			ContextAfter:   ctxAfter,
 		}
+		if s.allow != nil {
+			if a.ChatJID != "" && !s.allow.Allows(ctx, a.ChatJID) {
+				return mcp.NewToolResultError(errChatNotAllowed.Error()), nil
+			}
+			params.ChatJIDs = s.allow.List(ctx)
+		}
 		if a.After != "" {
 			t, err := parseTimestamp(a.After)
 			if err != nil {
@@ -162,7 +177,11 @@ func (s *Server) registerListChats() {
 			sortBy = "last_active"
 		}
 		include := a.IncludeLastMessage == nil || *a.IncludeLastMessage
-		chats, err := s.client.Store().ListChats(ctx, a.Query, a.Limit, a.Page, include, sortBy)
+		var only []string
+		if s.allow != nil {
+			only = s.allow.List(ctx)
+		}
+		chats, err := s.client.Store().ListChatsIn(ctx, only, a.Query, a.Limit, a.Page, include, sortBy)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
@@ -228,6 +247,10 @@ func (s *Server) registerGetMessageContext() {
 			after = 5
 		}
 		ctxResult, err := s.client.Store().GetMessageContext(ctx, a.MessageID, before, after)
+		if s.allow != nil && (err != nil || !s.allow.Allows(ctx, ctxResult.Message.ChatJID)) {
+			// Uniform answer: never reveal whether the ID exists in another chat.
+			return mcp.NewToolResultError(fmt.Sprintf("message with ID %s not found in the allowed chats", a.MessageID)), nil
+		}
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}

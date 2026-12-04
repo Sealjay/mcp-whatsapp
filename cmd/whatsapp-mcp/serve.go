@@ -55,7 +55,17 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	archiveBudget := fs.Int64("archive-budget", client.DefaultArchiveBudget, "total archive budget in bytes")
 	fs.BoolVar(&readOnly, "read-only", readOnly, "exclude tools that send or mutate WhatsApp (env WHATSAPP_MCP_READ_ONLY)")
 	fs.BoolVar(&labelsEnabled, "enable-labels", labelsEnabled, "enable WhatsApp Business label sync and tools (env WHATSAPP_MCP_LABELS)")
+	allowedChatsRaw := fs.String("allowed-chats", os.Getenv("WHATSAPP_MCP_ALLOWED_CHATS"), "restrict all tools to these chats: comma-separated phone numbers, JIDs, LIDs or group JIDs (env WHATSAPP_MCP_ALLOWED_CHATS)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	allowedChats, err := mcpsrv.ParseChatAllowlist(*allowedChatsRaw)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "-allowed-chats: %v\n", err)
+		return 2
+	}
+	if len(allowedChats) > 0 && *transferAddr != "" {
+		fmt.Fprintln(os.Stderr, "-allowed-chats cannot be combined with -transfer-addr: the transfer listener is not restricted to the allowlist")
 		return 2
 	}
 	fullHistory, fullHistoryErr := resolveFullHistory(fs, *fullHistoryFlag, os.Getenv)
@@ -166,12 +176,16 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 		return 1
 	}
 
-	var mcpServer *mcpsrv.Server
+	mcpServer := mcpsrv.NewServerWithOptions(c, d.Cache(), mcpsrv.Options{
+		ReadOnly:      readOnly,
+		LabelsEnabled: labelsEnabled,
+		AllowedChats:  allowedChats,
+	})
 	if readOnly {
-		mcpServer = mcpsrv.NewReadOnlyServer(c, d.Cache(), labelsEnabled)
 		fmt.Fprintln(os.Stderr, "read-only mode: WhatsApp mutation tools are disabled; /pair remains available to the operator")
-	} else {
-		mcpServer = mcpsrv.NewServer(c, d.Cache(), labelsEnabled)
+	}
+	if len(allowedChats) > 0 {
+		fmt.Fprintf(os.Stderr, "chat allowlist: tools are restricted to %d chat(s); account-wide tools are disabled\n", len(allowedChats))
 	}
 	if labelsEnabled {
 		fmt.Fprintln(os.Stderr, "WhatsApp Business label sync and tools are enabled")
