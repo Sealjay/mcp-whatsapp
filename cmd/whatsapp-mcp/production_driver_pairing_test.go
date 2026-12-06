@@ -273,10 +273,10 @@ func TestProductionDriverFailedDialCancelsQRReader(t *testing.T) {
 	cancel()
 	driver.Disconnect()
 	deadline := time.Now().Add(time.Second)
-	for countPairingQRReaders() < before+3 && time.Now().Before(deadline) {
+	for countPairingQRReaders() > before && time.Now().Before(deadline) {
 		runtime.Gosched()
 	}
-	if retained := countPairingQRReaders() - before; retained != 0 {
+	if retained := countPairingQRReaders() - before; retained > 0 {
 		t.Fatalf("failed pairing retained %d QR-reader goroutines", retained)
 	}
 }
