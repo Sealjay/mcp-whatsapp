@@ -28,10 +28,13 @@ const listMessageColumns = "messages.timestamp, messages.sender, chats.name, mes
 // to 20 when <= 0. Page is the legacy offset; Cursor (the opaque value from a
 // previous ListMessagesPage) takes precedence over it when set.
 type ListMessagesParams struct {
-	After          time.Time
-	Before         time.Time
-	SenderPhone    string
-	ChatJID        string
+	After       time.Time
+	Before      time.Time
+	SenderPhone string
+	ChatJID     string
+	// ChatJIDs, when non-nil, restricts results to these chats (an allowlist).
+	// An empty non-nil slice matches nothing.
+	ChatJIDs       []string
 	Query          string
 	Limit          int
 	Page           int
@@ -85,6 +88,11 @@ func (s *Store) ListMessagesPage(ctx context.Context, params ListMessagesParams)
 	if params.ChatJID != "" {
 		whereClauses = append(whereClauses, "messages.chat_jid = ?")
 		args = append(args, params.ChatJID)
+	}
+	if params.ChatJIDs != nil {
+		clause, inArgs := chatJIDsInClause("messages.chat_jid", params.ChatJIDs)
+		whereClauses = append(whereClauses, clause)
+		args = append(args, inArgs...)
 	}
 	if params.Query != "" {
 		whereClauses = append(whereClauses, "LOWER(messages.content) LIKE LOWER(?)")
@@ -174,8 +182,27 @@ func (s *Store) ListMessagesPage(ctx context.Context, params ListMessagesParams)
 	return expanded, next, nil
 }
 
+// chatJIDsInClause builds "<col> IN (?, …)" for jids; an empty list yields a
+// clause that matches nothing.
+func chatJIDsInClause(col string, jids []string) (string, []any) {
+	if len(jids) == 0 {
+		return "0", nil
+	}
+	args := make([]any, len(jids))
+	for i, j := range jids {
+		args[i] = j
+	}
+	return col + " IN (" + strings.TrimSuffix(strings.Repeat("?,", len(jids)), ",") + ")", args
+}
+
 // ListChats returns chats matching query. sortBy is "last_active" (default) or "name".
 func (s *Store) ListChats(ctx context.Context, query string, limit, page int, includeLastMessage bool, sortBy string) ([]Chat, error) {
+	return s.ListChatsIn(ctx, nil, query, limit, page, includeLastMessage, sortBy)
+}
+
+// ListChatsIn is ListChats restricted to the chats in jids when jids is
+// non-nil (an empty non-nil slice matches nothing).
+func (s *Store) ListChatsIn(ctx context.Context, jids []string, query string, limit, page int, includeLastMessage bool, sortBy string) ([]Chat, error) {
 	if limit <= 0 {
 		limit = 20
 	}
@@ -186,10 +213,21 @@ func (s *Store) ListChats(ctx context.Context, query string, limit, page int, in
 	var b strings.Builder
 	b.WriteString(chatSelectSQL("chats", includeLastMessage))
 
-	var args []any
+	var (
+		args  []any
+		where []string
+	)
 	if query != "" {
-		b.WriteString(" WHERE (LOWER(chats.name) LIKE LOWER(?) OR chats.jid LIKE ?)")
+		where = append(where, "(LOWER(chats.name) LIKE LOWER(?) OR chats.jid LIKE ?)")
 		args = append(args, "%"+query+"%", "%"+query+"%")
+	}
+	if jids != nil {
+		clause, inArgs := chatJIDsInClause("chats.jid", jids)
+		where = append(where, clause)
+		args = append(args, inArgs...)
+	}
+	if len(where) > 0 {
+		b.WriteString(" WHERE " + strings.Join(where, " AND "))
 	}
 
 	if sortBy == "name" {
