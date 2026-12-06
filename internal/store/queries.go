@@ -174,6 +174,37 @@ func (s *Store) ListMessagesPage(ctx context.Context, params ListMessagesParams)
 	return expanded, next, nil
 }
 
+func listChatsSQL(hasQuery, includeLastMessage bool, sortBy string) string {
+	orderCol := "last_message_time DESC"
+	if sortBy == "name" {
+		orderCol = "name"
+	}
+
+	var b strings.Builder
+	if !includeLastMessage {
+		b.WriteString(chatSelectSQL("chats", false))
+		if hasQuery {
+			b.WriteString(" WHERE (LOWER(chats.name) LIKE LOWER(?) OR chats.jid LIKE ?)")
+		}
+		b.WriteString(" ORDER BY chats." + orderCol)
+		b.WriteString(" LIMIT ? OFFSET ?")
+		return b.String()
+	}
+
+	// Paginate and filter chats before joining latest_msg so the correlated
+	// latest-message lookup runs only for the returned page rather than every
+	// matching chat in the store.
+	b.WriteString("WITH page_chats AS (SELECT jid, name, last_message_time FROM chats")
+	if hasQuery {
+		b.WriteString(" WHERE (LOWER(name) LIKE LOWER(?) OR jid LIKE ?)")
+	}
+	b.WriteString(" ORDER BY " + orderCol)
+	b.WriteString(" LIMIT ? OFFSET ?) ")
+	b.WriteString(chatSelectFromSQL("page_chats c", "c", true))
+	b.WriteString(" ORDER BY c." + orderCol)
+	return b.String()
+}
+
 // ListChats returns chats matching query. sortBy is "last_active" (default) or "name".
 func (s *Store) ListChats(ctx context.Context, query string, limit, page int, includeLastMessage bool, sortBy string) ([]Chat, error) {
 	if limit <= 0 {
@@ -183,25 +214,13 @@ func (s *Store) ListChats(ctx context.Context, query string, limit, page int, in
 		page = 0
 	}
 
-	var b strings.Builder
-	b.WriteString(chatSelectSQL("chats", includeLastMessage))
-
 	var args []any
 	if query != "" {
-		b.WriteString(" WHERE (LOWER(chats.name) LIKE LOWER(?) OR chats.jid LIKE ?)")
 		args = append(args, "%"+query+"%", "%"+query+"%")
 	}
-
-	if sortBy == "name" {
-		b.WriteString(" ORDER BY chats.name")
-	} else {
-		b.WriteString(" ORDER BY chats.last_message_time DESC")
-	}
-
-	b.WriteString(" LIMIT ? OFFSET ?")
 	args = append(args, limit, page*limit)
 
-	rows, err := s.db.QueryContext(ctx, b.String(), args...)
+	rows, err := s.db.QueryContext(ctx, listChatsSQL(query != "", includeLastMessage, sortBy), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list chats: %w", err)
 	}
@@ -576,6 +595,10 @@ func chatSelectSQL(alias string, includeLastMessage bool) string {
 	if alias != "chats" {
 		from = "chats " + alias
 	}
+	return chatSelectFromSQL(from, alias, includeLastMessage)
+}
+
+func chatSelectFromSQL(from, alias string, includeLastMessage bool) string {
 	if !includeLastMessage {
 		return fmt.Sprintf(`SELECT
 		%s.jid,
