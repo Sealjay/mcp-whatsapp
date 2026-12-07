@@ -664,7 +664,8 @@ func (c *Client) resolveChatNameFallback(ctx context.Context, jid types.JID, sen
 	return jid.User
 }
 
-// extractTextContent returns plain text, media captions, or rendered contact cards.
+// extractTextContent returns plain text, media captions, WhatsApp Business
+// message text (see businessText), or rendered contact cards.
 func extractTextContent(msg *waProto.Message) string {
 	if msg == nil {
 		return ""
@@ -683,6 +684,9 @@ func extractTextContent(msg *waProto.Message) string {
 	}
 	if doc := msg.GetDocumentMessage(); doc != nil {
 		return doc.GetCaption()
+	}
+	if text := businessText(msg); text != "" {
+		return text
 	}
 	return contactCardText(msg)
 }
