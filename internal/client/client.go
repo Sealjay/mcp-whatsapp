@@ -44,6 +44,10 @@ type Config struct {
 	// FullHistory asks the phone for a full history sync when this device
 	// links (see RequestFullHistory). False keeps whatsmeow's defaults.
 	FullHistory bool
+	// LinkPreviewsEnabled opts in to link previews for outgoing text (see
+	// linkpreview.go): the first http(s) URL is fetched. Default false sends
+	// plain text and fetches nothing.
+	LinkPreviewsEnabled bool
 }
 
 // Client wraps a whatsmeow.Client together with the message cache and logger.
@@ -93,6 +97,8 @@ type Client struct {
 	sendAppState  func(context.Context, appstate.PatchInfo) error
 	waSend        func(context.Context, types.JID, *waProto.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 	fetchAppState func(context.Context, appstate.WAPatchName, bool, bool) error
+	// linkPreview builds link previews for text sends; nil disables them.
+	linkPreview *linkPreviewer
 }
 
 // newWAClient creates the whatsmeow client for device. whatsmeow logs through
@@ -227,6 +233,9 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		labelsEnabled:    cfg.LabelsEnabled,
 		status:           ConnectionStatus{State: "disconnected", Since: time.Now().UTC()},
 		transcribeCfg:    transcribe.ConfigFromEnv(),
+	}
+	if cfg.LinkPreviewsEnabled {
+		c.linkPreview = newLinkPreviewer(security.IsPublicAddr)
 	}
 	c.configurePairOwner(ctx)
 	c.isConnected = func() bool { return c.waClient().IsConnected() }

@@ -30,14 +30,22 @@ type sendMessageArgs struct {
 	Recipient    string `json:"recipient"`
 	Message      string `json:"message"`
 	MarkChatRead bool   `json:"mark_chat_read,omitempty"`
+	LinkPreview  *bool  `json:"link_preview,omitempty"`
+}
+
+// linkPreview reports whether the call asks for a link preview: on unless
+// link_preview is explicitly false.
+func (a sendMessageArgs) linkPreview() bool {
+	return a.LinkPreview == nil || *a.LinkPreview
 }
 
 func (s *Server) registerSendMessage() {
 	tool := mcp.NewTool("send_message",
-		mcp.WithDescription("Send a new WhatsApp text message to a person or group; recipients see it as a fresh message from the paired account and the row is also stored in the local cache. Reversible via delete_message (revoke) or edit_message (correct text); to quote a previous message use send_reply, for emoji acknowledgement use send_reaction. Returns a JSON object `{Success, Message, ID}` where `ID` is the WhatsApp message ID on success."),
+		mcp.WithDescription("Send a new WhatsApp text message to a person or group; recipients see it as a fresh message from the paired account, the row is also stored in the local cache, and the text goes out plain unless the daemon runs with `-enable-link-previews`, in which case the first http(s) URL gets a preview card fetched from that public page (plain text if the fetch fails). Reversible via delete_message (revoke) or edit_message (correct text); to quote a previous message use send_reply, for emoji acknowledgement use send_reaction. Returns a JSON object `{Success, Message, ID}` where `ID` is the WhatsApp message ID on success."),
 		mcp.WithString("recipient", mcp.Required(), mcp.Description(recipientDesc)),
 		mcp.WithString("message", mcp.Required(), mcp.Description("message body text")),
 		mcp.WithBoolean("mark_chat_read", mcp.DefaultBool(false), mcp.Description("if true, also ack recent incoming messages in the chat to clear the unread badge (defaults to false)")),
+		mcp.WithBoolean("link_preview", mcp.DefaultBool(true), mcp.Description("only applies when the daemon has link previews enabled (`-enable-link-previews` or `WHATSAPP_MCP_LINK_PREVIEWS=1`, off by default): if true, fetch the first http(s) URL in the message and attach a preview card (defaults to true); false sends the text without fetching anything")),
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(false),
@@ -48,7 +56,7 @@ func (s *Server) registerSendMessage() {
 			return mcp.NewToolResultError("recipient must be provided"), nil
 		}
 		ctx = withRateLimitOverride(ctx, req)
-		r := s.client.Send(ctx, a.Recipient, a.Message)
+		r := s.client.Send(ctx, a.Recipient, a.Message, a.linkPreview())
 		s.maybeMarkChatRead(ctx, r, a.Recipient, a.MarkChatRead)
 		return resultJSON(r)
 	}))

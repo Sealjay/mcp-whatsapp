@@ -27,6 +27,7 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 		allowRemote   bool
 		readOnly      bool
 		labelsEnabled bool
+		linkPreviews  bool
 	)
 	if value := os.Getenv("WHATSAPP_MCP_READ_ONLY"); value != "" {
 		var err error
@@ -44,6 +45,14 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 			return 2
 		}
 	}
+	if value := os.Getenv("WHATSAPP_MCP_LINK_PREVIEWS"); value != "" {
+		var err error
+		linkPreviews, err = strconv.ParseBool(value)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "WHATSAPP_MCP_LINK_PREVIEWS must be a boolean (for example, 1 or 0)")
+			return 2
+		}
+	}
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	transferAddr := fs.String("transfer-addr", "", "enable a private transfer listener at this literal loopback address")
@@ -55,6 +64,7 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	archiveBudget := fs.Int64("archive-budget", client.DefaultArchiveBudget, "total archive budget in bytes")
 	fs.BoolVar(&readOnly, "read-only", readOnly, "exclude tools that send or mutate WhatsApp (env WHATSAPP_MCP_READ_ONLY)")
 	fs.BoolVar(&labelsEnabled, "enable-labels", labelsEnabled, "enable WhatsApp Business label sync and tools (env WHATSAPP_MCP_LABELS)")
+	fs.BoolVar(&linkPreviews, "enable-link-previews", linkPreviews, "fetch a link preview for sent text that contains a URL (env WHATSAPP_MCP_LINK_PREVIEWS)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -130,13 +140,14 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	defer st.Close()
 
 	c, err := client.New(ctx, client.Config{
-		StoreDir:         storeDir,
-		Store:            st,
-		Logger:           client.NewStderrLogger("Client", "INFO", false),
-		AllowedMediaRoot: allowedMediaRoot,
-		Redactor:         redactor,
-		LabelsEnabled:    labelsEnabled,
-		FullHistory:      fullHistory,
+		StoreDir:            storeDir,
+		Store:               st,
+		Logger:              client.NewStderrLogger("Client", "INFO", false),
+		AllowedMediaRoot:    allowedMediaRoot,
+		Redactor:            redactor,
+		LabelsEnabled:       labelsEnabled,
+		FullHistory:         fullHistory,
+		LinkPreviewsEnabled: linkPreviews,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "init client: %v\n", err)
@@ -175,6 +186,9 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	}
 	if labelsEnabled {
 		fmt.Fprintln(os.Stderr, "WhatsApp Business label sync and tools are enabled")
+	}
+	if linkPreviews {
+		fmt.Fprintln(os.Stderr, "Link previews are enabled: send_message fetches the first URL in its text")
 	}
 	d.SetMCPMount(mcpServer.AttachHTTP)
 

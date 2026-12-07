@@ -181,7 +181,7 @@ For `recipient`, use phone digits without a leading `+`, spaces or punctuation, 
 
 | Tool | Purpose |
 |---|---|
-| `send_message` | Send a text message to a phone number or JID |
+| `send_message` | Send a text message to a phone number or JID; `link_preview: bool` (default true) applies only when the daemon has [link previews](#link-previews) enabled (off by default) |
 | `send_file` | Send image/video/document/raw audio with optional caption; `view_once: bool` marks image/video/audio submessages as view-once (ignored for documents) |
 | `send_audio_message` | Send a voice note (auto-converts via ffmpeg if not `.ogg` Opus); supports `view_once: bool` |
 | `send_poll` | Send a poll with a question and 2+ options; `selectable_count` controls how many options a voter may pick. Generates the 32-byte `MessageSecret` required for votes to decrypt |
@@ -280,6 +280,7 @@ Global flags go **before** the subcommand: `./bin/whatsapp-mcp -store /path/to/s
 - `-read-only` (env `WHATSAPP_MCP_READ_ONLY=1`): see [Tool availability by mode](#tool-availability-by-mode). `get_status` reports `read_only`, and MCP instructions report the mode. `-read-only=false` overrides an enabled environment setting; invalid environment values stop startup rather than silently enabling mutation tools.
 - `-enable-labels` (env `WHATSAPP_MCP_LABELS=1`, default off): enable WhatsApp Business label event capture, one-time initial sync, and four read-only label tools. The flag is set before connecting; it is not changed during a live sync.
 - `-full-history` (env `WHATSAPP_MCP_FULL_HISTORY`): ask for a full history sync when pairing through `/pair`. Also accepted by `login` (see [Full history at pairing](#full-history-at-pairing)).
+- `-enable-link-previews` (env `WHATSAPP_MCP_LINK_PREVIEWS=1`, default off): attach link preview cards to `send_message` text; see [Link previews](#link-previews).
 
 Environment only:
 
@@ -302,6 +303,15 @@ For an archive or summarisation client, start with the explicit read-only mode:
 ```bash
 ./bin/whatsapp-mcp serve -read-only
 ```
+
+### Link previews
+
+Off by default: `send_message` sends plain text and fetches nothing. With `-enable-link-previews`, a `send_message` whose text contains an http(s) URL gets a preview card, as on a phone. The daemon fetches the first URL with the User-Agent `whatsapp-mcp link preview`, reads `og:title`, `og:description` and `og:image` (falling back to `<title>` and the meta description) and sends the text with the title, description and a JPEG thumbnail about 100 px wide. YouTube links are marked as video previews.
+
+- The page and the image share a 5-second budget, each response is capped at 1 MiB, and at most 3 redirects are followed. No cookies, credentials or proxy settings are used.
+- Every connection, including each redirect, must resolve to a public address, by the same check as `send_file_from_url`, so the daemon cannot be used to reach the local network.
+- Any failure sends the plain text unchanged. A missing or undecodable image (only JPEG, PNG and GIF are decoded) still sends the card without a thumbnail.
+- The fetch reveals the daemon's IP address to the linked site. With previews enabled, `link_preview: false` sends one message without fetching.
 
 ## Sending and receiving files
 
