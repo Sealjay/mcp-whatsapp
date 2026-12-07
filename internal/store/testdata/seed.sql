@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS messages (
     quoted_text TEXT,
     deleted_for_me_at TIMESTAMP,
     archive_private INTEGER NOT NULL DEFAULT 0,
+    event_json TEXT,
     PRIMARY KEY (id, chat_jid),
     FOREIGN KEY (chat_jid) REFERENCES chats(jid)
 );

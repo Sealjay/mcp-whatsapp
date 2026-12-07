@@ -87,6 +87,7 @@ func (c *Client) StartEventHandler() {
 // post-LID-resolution sender JID (used for poll-vote keying).
 type normalizedMessage struct {
 	pollSelectionLimit int
+	event              *store.CalendarEvent // set for event messages
 	msg                store.Message
 	mediaKey           []byte
 	fileSHA256         []byte
@@ -162,6 +163,7 @@ func (c *Client) normalizeIncomingMessage(
 
 	return normalizedMessage{
 		msg:           m,
+		event:         calendarEventOf(raw),
 		mediaKey:      mediaKey,
 		fileSHA256:    fileSHA256,
 		fileEncSHA256: fileEncSHA256,
@@ -530,11 +532,16 @@ func pollCreation(m *waProto.Message) *waProto.PollCreationMessage {
 	return nil
 }
 
-// storeNormalized persists a normalised message and, for poll creations,
-// the option names returned by applyPollCreation.
+// storeNormalized persists a normalised message with its event details, if any,
+// and, for poll creations, the option names returned by applyPollCreation.
 func (c *Client) storeNormalized(ctx context.Context, nm normalizedMessage, pollOptions []string) error {
 	if err := c.store.StoreMessage(ctx, nm.msg, nm.mediaKey, nm.fileSHA256, nm.fileEncSHA256, nm.fileLength); err != nil {
 		return err
+	}
+	if nm.event != nil {
+		if err := c.store.StoreCalendarEvent(ctx, nm.msg.ID, nm.msg.ChatJID, *nm.event); err != nil {
+			return err
+		}
 	}
 	if len(pollOptions) > 0 {
 		if err := c.store.StorePollMetadataWithLimit(ctx, nm.msg.ID, nm.msg.ChatJID, pollOptions, nm.pollSelectionLimit); err != nil {
@@ -664,7 +671,8 @@ func (c *Client) resolveChatNameFallback(ctx context.Context, jid types.JID, sen
 	return jid.User
 }
 
-// extractTextContent returns plain text, media captions, or rendered contact cards.
+// extractTextContent returns plain text, media captions, or rendered events and
+// contact cards.
 func extractTextContent(msg *waProto.Message) string {
 	if msg == nil {
 		return ""
@@ -683,6 +691,9 @@ func extractTextContent(msg *waProto.Message) string {
 	}
 	if doc := msg.GetDocumentMessage(); doc != nil {
 		return doc.GetCaption()
+	}
+	if event := calendarEventText(msg); event != "" {
+		return event
 	}
 	return contactCardText(msg)
 }

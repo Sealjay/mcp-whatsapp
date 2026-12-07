@@ -124,7 +124,7 @@ func (c *Client) checkSendRate(ctx context.Context, recipientJID types.JID) erro
 }
 
 // sendMessage sends msg to `to` after checkSendRate admits it. Replies,
-// reactions, polls, poll votes and contact cards all send through it, so none
+// reactions, polls, poll votes, events and contact cards all send through it, so none
 // of them bypasses the limiter. send and inviteParticipant check the limiter
 // themselves before uploading media or building the invite, and the
 // history-sync request to our own phone is not a chat message.

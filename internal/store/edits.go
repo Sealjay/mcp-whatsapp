@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -38,13 +39,28 @@ func (a Author) clause() (string, []any) {
 // than the one already applied is ignored, since history sync can deliver
 // edits again or out of order. Reports whether a row changed.
 func (s *Store) ApplyEdit(ctx context.Context, chatJID, id string, author Author, content string, editedAt time.Time) (bool, error) {
+	return s.applyEdit(ctx, chatJID, id, author, content, "", editedAt)
+}
+
+// ApplyCalendarEventEdit is ApplyEdit for an event: it also replaces the
+// cached event details.
+func (s *Store) ApplyCalendarEventEdit(ctx context.Context, chatJID, id string, author Author, content string, event CalendarEvent, editedAt time.Time) (bool, error) {
+	payload, err := json.Marshal(event)
+	if err != nil {
+		return false, fmt.Errorf("marshal event: %w", err)
+	}
+	return s.applyEdit(ctx, chatJID, id, author, content, string(payload), editedAt)
+}
+
+// applyEdit leaves the event details alone when eventJSON is empty.
+func (s *Store) applyEdit(ctx context.Context, chatJID, id string, author Author, content, eventJSON string, editedAt time.Time) (bool, error) {
 	who, whoArgs := author.clause()
 	editedAt = editedAt.UTC()
 	editedAtText := utcTimestampText(editedAt)
-	args := append([]any{content, editedAtText, id, chatJID}, whoArgs...)
+	args := append([]any{content, editedAtText, nullIfEmpty(eventJSON), id, chatJID}, whoArgs...)
 	args = append(args, editedAtText)
 	res, err := s.db.ExecContext(ctx, `
-		UPDATE messages SET content = ?, edited_at = ?
+		UPDATE messages SET content = ?, edited_at = ?, event_json = COALESCE(?, event_json)
 		WHERE id = ? AND chat_jid = ? AND `+who+`
 		  AND revoked_at IS NULL
 		  AND (edited_at IS NULL OR edited_at <= ?)`, args...)
