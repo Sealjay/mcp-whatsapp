@@ -2,8 +2,10 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"mime"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -34,26 +36,32 @@ type SendMediaOptions struct {
 	Caption   string
 	MediaPath string
 	ViewOnce  bool
+	// linkPreview asks a text send (no MediaPath) to attach a link preview;
+	// only Send sets it.
+	linkPreview bool
 }
 
-// Send sends a text message.
-func (c *Client) Send(ctx context.Context, recipient, message string) SendResult {
-	return c.send(ctx, recipient, message, "", false)
+// Send sends a text message. When linkPreview is true and the daemon has
+// link previews enabled, the first http(s) URL in message gets a preview card;
+// if the preview cannot be built in time the text goes out plain.
+func (c *Client) Send(ctx context.Context, recipient, message string, linkPreview bool) SendResult {
+	return c.send(ctx, SendMediaOptions{Recipient: recipient, Caption: message, linkPreview: linkPreview})
 }
 
 // SendMediaWithOptions is the extensible entry point for media sends.
 func (c *Client) SendMediaWithOptions(ctx context.Context, opts SendMediaOptions) SendResult {
-	return c.send(ctx, opts.Recipient, opts.Caption, opts.MediaPath, opts.ViewOnce)
+	opts.linkPreview = false
+	return c.send(ctx, opts)
 }
 
 // send is the unified implementation shared by Send and SendMediaWithOptions.
-func (c *Client) send(ctx context.Context, recipient, message, mediaPath string, viewOnce bool) SendResult {
+func (c *Client) send(ctx context.Context, opts SendMediaOptions) SendResult {
 	wa := c.waClient()
 	if !wa.IsConnected() {
 		return SendResult{Success: false, Message: "Not connected to WhatsApp"}
 	}
 
-	recipientJID, err := parseRecipient(recipient)
+	recipientJID, err := parseRecipient(opts.Recipient)
 	if err != nil {
 		return SendResult{Success: false, Message: err.Error()}
 	}
@@ -62,9 +70,7 @@ func (c *Client) send(ctx context.Context, recipient, message, mediaPath string,
 		return SendResult{Success: false, Message: err.Error()}
 	}
 
-	return c.sendPrepared(ctx, wa, recipientJID, SendMediaOptions{
-		Recipient: recipient, Caption: message, MediaPath: mediaPath, ViewOnce: viewOnce,
-	}, false)
+	return c.sendPrepared(ctx, wa, recipientJID, opts, false)
 }
 
 // sendPrepared is shared by direct sends and single-use transfer admissions.
@@ -78,6 +84,8 @@ func (c *Client) sendPrepared(ctx context.Context, wa *whatsmeow.Client, recipie
 			}
 			return SendResult{Message: err.Error()}
 		}
+	} else if ext := c.textLinkPreview(ctx, opts); ext != nil {
+		msg.ExtendedTextMessage = ext
 	} else {
 		msg.Conversation = proto.String(opts.Caption)
 	}
@@ -98,6 +106,30 @@ func (c *Client) sendPrepared(ctx context.Context, wa *whatsmeow.Client, recipie
 		Message: fmt.Sprintf("Message sent to %s", opts.Recipient),
 		ID:      resp.ID,
 	}
+}
+
+// textLinkPreview returns the ExtendedTextMessage carrying a link preview for
+// a text send, or nil to send plain text: previews off for the daemon or the
+// call, no URL in the text, or any failure building the preview.
+func (c *Client) textLinkPreview(ctx context.Context, opts SendMediaOptions) *waProto.ExtendedTextMessage {
+	if c.linkPreview == nil || !opts.linkPreview || opts.MediaPath != "" {
+		return nil
+	}
+	matched := firstURL(opts.Caption)
+	if matched == "" {
+		return nil
+	}
+	ext, err := c.linkPreview.build(ctx, opts.Caption)
+	if err != nil {
+		// url.Error repeats the full URL; the redactor shows only its host.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		c.log.Infof("Link preview skipped for %s: %s", c.redactor.URL(matched), c.redactor.Err(err))
+		return nil
+	}
+	return ext
 }
 
 // checkSendRate applies the daemon-side rate limit to an outbound message —
