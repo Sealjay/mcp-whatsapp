@@ -483,6 +483,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	quoted_text TEXT,
 	deleted_for_me_at TIMESTAMP,
 	archive_private INTEGER NOT NULL DEFAULT 0,
+	event_json TEXT,
 	PRIMARY KEY (id, chat_jid),
 	FOREIGN KEY (chat_jid) REFERENCES chats(jid)
 );
@@ -537,6 +538,7 @@ func migrateSchema(db *sql.DB) error {
 	hasQuotedText := false
 	hasDeletedForMeAt := false
 	hasArchivePrivate := false
+	hasEventJSON := false
 	for rows.Next() {
 		var (
 			cid        int
@@ -581,6 +583,9 @@ func migrateSchema(db *sql.DB) error {
 		}
 		if name == "archive_private" {
 			hasArchivePrivate = true
+		}
+		if name == "event_json" {
+			hasEventJSON = true
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -639,6 +644,11 @@ func migrateSchema(db *sql.DB) error {
 	if !hasArchivePrivate {
 		if _, err := db.Exec("ALTER TABLE messages ADD COLUMN archive_private INTEGER NOT NULL DEFAULT 0"); err != nil {
 			return fmt.Errorf("add column archive_private: %w", err)
+		}
+	}
+	if !hasEventJSON {
+		if _, err := db.Exec("ALTER TABLE messages ADD COLUMN event_json TEXT"); err != nil {
+			return fmt.Errorf("add column event_json: %w", err)
 		}
 	}
 	if err := ensurePollVoteReceivedAt(db); err != nil {
