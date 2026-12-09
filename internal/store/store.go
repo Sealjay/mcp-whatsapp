@@ -192,11 +192,20 @@ func (s *Store) Close() error {
 	return nil
 }
 
-// StoreChat upserts a chat row.
+// StoreChat upserts a chat row. The name is replaced, but last_message_time
+// only moves forward: history syncs and request_sync backfills deliver older
+// batches after newer live messages, and must not make an active chat look
+// stale to list_chats. Stored timestamps share utcTimestampText's fixed-width
+// UTC format (migrateSchema normalises older rows), so text order is time
+// order.
 func (s *Store) StoreChat(jid, name string, lastMessageTime time.Time) error {
-	lastMessageTime = lastMessageTime.UTC()
-	_, err := s.db.Exec(
-		"INSERT OR REPLACE INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)",
+	_, err := s.db.Exec(`
+		INSERT INTO chats (jid, name, last_message_time) VALUES (?1, ?2, ?3)
+		ON CONFLICT(jid) DO UPDATE SET
+			name = excluded.name,
+			last_message_time = max(coalesce(chats.last_message_time, ''), excluded.last_message_time)
+		WHERE chats.name IS NOT excluded.name
+			OR coalesce(chats.last_message_time, '') < excluded.last_message_time`,
 		jid, name, utcTimestampText(lastMessageTime),
 	)
 	return err
