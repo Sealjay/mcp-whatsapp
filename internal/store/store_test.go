@@ -45,6 +45,44 @@ func TestStoreChat_Upsert(t *testing.T) {
 	}
 }
 
+func TestStoreChat_LastMessageTimeOnlyMovesForward(t *testing.T) {
+	s := openTestStore(t)
+
+	jid := "120363000000000000@g.us"
+	newer := time.Date(2026, 12, 8, 16, 35, 8, 0, time.UTC)
+	older := time.Date(2026, 12, 8, 16, 32, 59, 0, time.UTC)
+	newest := time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC)
+
+	lastTime := func() string {
+		t.Helper()
+		var got string
+		if err := s.db.QueryRow("SELECT CAST(last_message_time AS TEXT) FROM chats WHERE jid = ?", jid).Scan(&got); err != nil {
+			t.Fatalf("query: %v", err)
+		}
+		return got
+	}
+
+	if err := s.StoreChat(jid, "Family", newer); err != nil {
+		t.Fatalf("StoreChat newer: %v", err)
+	}
+	// A backfill batch whose newest message is older must not move the chat back.
+	if err := s.StoreChat(jid, "Family renamed", older); err != nil {
+		t.Fatalf("StoreChat older: %v", err)
+	}
+	if got, want := lastTime(), utcTimestampText(newer); got != want {
+		t.Fatalf("last_message_time regressed: got %q, want %q", got, want)
+	}
+	if got := s.FindChatName(jid); got != "Family renamed" {
+		t.Fatalf("name not updated: got %q", got)
+	}
+	if err := s.StoreChat(jid, "Family renamed", newest); err != nil {
+		t.Fatalf("StoreChat newest: %v", err)
+	}
+	if got, want := lastTime(), utcTimestampText(newest); got != want {
+		t.Fatalf("last_message_time did not advance: got %q, want %q", got, want)
+	}
+}
+
 func TestStoreMessage_DropsEmpty(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
