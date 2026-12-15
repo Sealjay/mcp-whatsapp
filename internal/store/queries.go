@@ -500,7 +500,7 @@ func (s *Store) queryContextWindow(ctx context.Context, chatJID string, anchor t
 		ORDER BY messages.timestamp %s, messages.id %s
 		LIMIT ?`, op, order, order)
 
-	rows, err := s.db.QueryContext(ctx, q, chatJID, anchor, limit)
+	rows, err := s.db.QueryContext(ctx, q, chatJID, utcTimestampText(anchor), limit)
 	if err != nil {
 		return nil, fmt.Errorf("context window: %w", err)
 	}

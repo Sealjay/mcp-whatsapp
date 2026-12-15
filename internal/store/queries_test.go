@@ -639,3 +639,26 @@ func TestMessageContextRespectsChatScope(t *testing.T) {
 		t.Fatalf("expected an ambiguous message error, got %v", err)
 	}
 }
+
+func TestContextDoesNotIncludeTargetAsItsOwnNeighbour(t *testing.T) {
+	s := openTestStore(t)
+	const chat = "447700000001@s.whatsapp.net"
+	anchor := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	for id, ts := range map[string]time.Time{"self": anchor, "first": anchor.Add(-time.Nanosecond), "last": anchor.Add(time.Nanosecond)} {
+		if err := s.StoreMessage(t.Context(), Message{ID: id, ChatJID: chat, Timestamp: ts, Content: id}, nil, nil, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mc, err := s.GetMessageContext(t.Context(), "self", 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mc.Before) != 1 || mc.Before[0].ID != "first" || len(mc.After) != 1 || mc.After[0].ID != "last" {
+		t.Fatalf("neighbours: %+v / %+v", mc.Before, mc.After)
+	}
+	msgs, err := s.ListMessages(t.Context(), ListMessagesParams{ChatJID: chat, IncludeContext: true, Query: "self"})
+	if err != nil || len(msgs) != 3 || msgs[0].ID != "first" || msgs[1].ID != "self" || msgs[2].ID != "last" {
+		t.Fatalf("list: %+v, %v", msgs, err)
+	}
+	t.Logf("%s", s.FormatMessagesList(t.Context(), msgs, true))
+}
