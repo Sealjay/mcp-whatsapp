@@ -45,6 +45,44 @@ func TestStoreChat_Upsert(t *testing.T) {
 	}
 }
 
+func TestStoreChat_LastMessageTimeOnlyMovesForward(t *testing.T) {
+	s := openTestStore(t)
+
+	jid := "120363000000000000@g.us"
+	newer := time.Date(2026, 12, 8, 16, 35, 8, 0, time.UTC)
+	older := time.Date(2026, 12, 8, 16, 32, 59, 0, time.UTC)
+	newest := time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC)
+
+	lastTime := func() string {
+		t.Helper()
+		var got string
+		if err := s.db.QueryRow("SELECT CAST(last_message_time AS TEXT) FROM chats WHERE jid = ?", jid).Scan(&got); err != nil {
+			t.Fatalf("query: %v", err)
+		}
+		return got
+	}
+
+	if err := s.StoreChat(jid, "Family", newer); err != nil {
+		t.Fatalf("StoreChat newer: %v", err)
+	}
+	// A backfill batch whose newest message is older must not move the chat back.
+	if err := s.StoreChat(jid, "Family renamed", older); err != nil {
+		t.Fatalf("StoreChat older: %v", err)
+	}
+	if got, want := lastTime(), utcTimestampText(newer); got != want {
+		t.Fatalf("last_message_time regressed: got %q, want %q", got, want)
+	}
+	if got := s.FindChatName(jid); got != "Family renamed" {
+		t.Fatalf("name not updated: got %q", got)
+	}
+	if err := s.StoreChat(jid, "Family renamed", newest); err != nil {
+		t.Fatalf("StoreChat newest: %v", err)
+	}
+	if got, want := lastTime(), utcTimestampText(newest); got != want {
+		t.Fatalf("last_message_time did not advance: got %q, want %q", got, want)
+	}
+}
+
 func TestStoreMessage_DropsEmpty(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
@@ -483,4 +521,28 @@ func TestOpen_StorePermissions(t *testing.T) {
 	if got := msgInfo.Mode().Perm(); got != 0o600 {
 		t.Errorf("messages.db mode: want 0600, got %o", got)
 	}
+}
+
+func TestListChats_AfterOlderHistory(t *testing.T) {
+	s := openTestStore(t)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 8, 16, 35, 8, 0, time.UTC)
+	const jid = "120363000000000000@g.us"
+	if err := s.StoreChat(jid, "Backfill A", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StoreMessage(ctx, Message{ID: "live", ChatJID: jid, Timestamp: now, Content: "latest", IsFromMe: true}, nil, nil, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StoreChat("1234@g.us", "Backfill B", now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StoreChat(jid, "Backfill A", now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	chats, err := s.ListChats(ctx, "Backfill", 1, 0, true, "last_active")
+	if err != nil || len(chats) != 1 || chats[0].JID != jid || chats[0].LastMessage != "latest" || !chats[0].LastIsFromMe {
+		t.Fatalf("page after backfill: %+v, %v", chats, err)
+	}
+	t.Logf("page after backfill: %+v", chats)
 }
