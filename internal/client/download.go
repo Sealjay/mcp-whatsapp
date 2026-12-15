@@ -1,6 +1,8 @@
 package client
 
 import (
+	"sync"
+
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -163,7 +165,7 @@ func (c *Client) download(ctx context.Context, messageID, chatJID, outputPath st
 	if err != nil {
 		return DownloadResult{Message: err.Error()}
 	}
-	if err := c.publishManualMedia(stage.Name(), localPath); err != nil {
+	if err := c.mediaFiles.publish(func() error { return os.Rename(stage.Name(), localPath) }); err != nil {
 		return DownloadResult{Success: false, Message: fmt.Sprintf("failed to save media file: %v", err)}
 	}
 	if retriedDirectPath != "" {
@@ -193,10 +195,14 @@ func mediaCachePath(storeDir, chatJID, messageID, filename string) (string, erro
 	return filepath.Join(chatDir, hex.EncodeToString([]byte(messageID)), security.SafeFilename(filename)), nil
 }
 
-func (c *Client) publishManualMedia(stage, destination string) error {
-	c.mediaPublishMu.Lock()
-	defer c.mediaPublishMu.Unlock()
-	return os.Rename(stage, destination)
+// mediaPublisher serializes the destination decision with publication, so a
+// concurrent manual download never becomes an archive-owned file by accident.
+type mediaPublisher struct{ mu sync.Mutex }
+
+func (p *mediaPublisher) publish(fn func() error) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return fn()
 }
 
 // fetchMedia stages verified media without bringing the CDN response into memory.

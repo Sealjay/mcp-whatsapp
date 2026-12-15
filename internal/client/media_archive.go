@@ -75,7 +75,6 @@ type mediaArchive struct {
 	wake       chan struct{}
 	historyMu  sync.Mutex
 	historySeq int64
-	publishMu  sync.Mutex // orders archive publication with explicit downloads
 }
 
 // StartMediaArchive runs a single worker until parent is cancelled or the
@@ -417,26 +416,26 @@ func (a *archiveDownload) check(ctx context.Context, s *store.Store, digest []by
 func (a *archiveDownload) publish(ctx context.Context, c *Client, stage, destination, url, directPath string) error {
 	c.archive.historyMu.Lock()
 	defer c.archive.historyMu.Unlock()
-	c.mediaPublishMu.Lock()
-	defer c.mediaPublishMu.Unlock()
+	return c.mediaFiles.publish(func() error {
 
-	// An explicit request may have fetched it while we were in flight.
-	// Retain the file and leave it outside the archive quota.
-	if info, err := os.Lstat(destination); err == nil {
-		if info.Mode().IsRegular() && validateCachedMedia(destination, uint64(a.job.Size), a.job.Digest) == nil {
-			return nil
-		}
-		return store.ErrMediaArchiveIneligible
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	released, err := c.store.PublishMediaArchive(ctx, a.job, url, directPath, func() error {
-		if err := os.Rename(stage, destination); err != nil {
+		// An explicit request may have fetched it while we were in flight.
+		// Retain the file and leave it outside the archive quota.
+		if info, err := os.Lstat(destination); err == nil {
+			if info.Mode().IsRegular() && validateCachedMedia(destination, uint64(a.job.Size), a.job.Digest) == nil {
+				return nil
+			}
+			return store.ErrMediaArchiveIneligible
+		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		a.published = true
-		return nil
+		released, err := c.store.PublishMediaArchive(ctx, a.job, url, directPath, func() error {
+			if err := os.Rename(stage, destination); err != nil {
+				return err
+			}
+			a.published = true
+			return nil
+		})
+		a.released = released
+		return err
 	})
-	a.released = released
-	return err
 }
