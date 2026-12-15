@@ -45,9 +45,10 @@ func TestBackendConsumesImportOnceAndCleansStage(t *testing.T) {
 		}
 		return testAdmission{
 			valid: func() bool { return valid },
-			send: func(_ context.Context, path string) port.SendResult {
+			send: func(_ context.Context, file *os.File) port.SendResult {
 				sends++
-				data, err := os.ReadFile(path)
+				path := file.Name()
+				data, err := io.ReadAll(file)
 				if err != nil || string(data) != "synthetic PDF data" ||
 					filepath.Base(path) != "receipt.pdf" || filepath.Dir(filepath.Dir(path)) != root {
 					t.Fatalf("wrong staged file: %q, %q, %v", path, data, err)
@@ -210,11 +211,11 @@ func TestBackendMediaClaimIsAtomic(t *testing.T) {
 
 type testAdmission struct {
 	valid func() bool
-	send  func(context.Context, string) port.SendResult
+	send  func(context.Context, *os.File) port.SendResult
 }
 
-func (a testAdmission) Valid() bool                                        { return a.valid() }
-func (a testAdmission) Send(ctx context.Context, p string) port.SendResult { return a.send(ctx, p) }
+func (a testAdmission) Valid() bool                                          { return a.valid() }
+func (a testAdmission) Send(ctx context.Context, p *os.File) port.SendResult { return a.send(ctx, p) }
 
 type testFile func(context.Context) (*os.File, error)
 
