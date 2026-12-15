@@ -62,16 +62,18 @@ type sendFileArgs struct {
 	Caption      string `json:"caption,omitempty"`
 	MarkChatRead bool   `json:"mark_chat_read,omitempty"`
 	ViewOnce     bool   `json:"view_once,omitempty"`
+	AsSticker    bool   `json:"as_sticker,omitempty"`
 }
 
 func (s *Server) registerSendFile() {
 	tool := mcp.NewTool("send_file",
-		mcp.WithDescription("Upload and send a picture, video, document, or raw audio attachment via WhatsApp; the recipient sees a media message and the outgoing row is persisted to the local cache. Reversible via delete_message (revoke). For voice notes use send_audio_message (which transcodes to ogg/opus); for plain text use send_message. Returns a JSON object `{Success, Message, ID}` where `ID` is the WhatsApp message ID on success."),
+		mcp.WithDescription("Upload and send a picture, video, document, raw audio attachment, or static WebP sticker via WhatsApp, and store the outgoing message in the local cache. Use delete_message to request revocation, send_audio_message for voice notes, or send_message for plain text. Returns `{Success, Message, ID}` with the WhatsApp message ID on success."),
 		mcp.WithString("recipient", mcp.Required(), mcp.Description(recipientDesc)),
 		mcp.WithString("media_path", mcp.Required(), mcp.Description("absolute path to the media file; must sit under the configured media root (`WHATSAPP_MCP_MEDIA_ROOT`, default `<store>/uploads/`)")),
 		mcp.WithString("caption", mcp.Description("optional caption for image/video/document submessages; ignored for raw audio")),
 		mcp.WithBoolean("mark_chat_read", mcp.DefaultBool(false), mcp.Description("if true, also ack recent incoming messages in the chat to clear the unread badge (defaults to false)")),
 		mcp.WithBoolean("view_once", mcp.DefaultBool(false), mcp.Description("if true, mark image/video/audio submessages as view-once; silently ignored for documents (defaults to false)")),
+		mcp.WithBoolean("as_sticker", mcp.DefaultBool(false), mcp.Description("send a static 512 × 512 .webp file of at most 100 KiB as a sticker; leave caption empty and view_once false (defaults to false)")),
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(false),
@@ -91,6 +93,7 @@ func (s *Server) registerSendFile() {
 			Caption:   a.Caption,
 			MediaPath: safePath,
 			ViewOnce:  a.ViewOnce,
+			AsSticker: a.AsSticker,
 		})
 		s.maybeMarkChatRead(ctx, r, a.Recipient, a.MarkChatRead)
 		return resultJSON(r)

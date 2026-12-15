@@ -34,26 +34,30 @@ type SendMediaOptions struct {
 	Caption   string
 	MediaPath string
 	ViewOnce  bool
+	AsSticker bool
 }
 
 // Send sends a text message.
 func (c *Client) Send(ctx context.Context, recipient, message string) SendResult {
-	return c.send(ctx, recipient, message, "", false)
+	return c.send(ctx, SendMediaOptions{Recipient: recipient, Caption: message})
 }
 
 // SendMediaWithOptions is the extensible entry point for media sends.
 func (c *Client) SendMediaWithOptions(ctx context.Context, opts SendMediaOptions) SendResult {
-	return c.send(ctx, opts.Recipient, opts.Caption, opts.MediaPath, opts.ViewOnce)
+	return c.send(ctx, opts)
 }
 
 // send is the unified implementation shared by Send and SendMediaWithOptions.
-func (c *Client) send(ctx context.Context, recipient, message, mediaPath string, viewOnce bool) SendResult {
+func (c *Client) send(ctx context.Context, opts SendMediaOptions) SendResult {
+	if opts.AsSticker && (opts.MediaPath == "" || opts.Caption != "" || opts.ViewOnce) {
+		return SendResult{Message: "as_sticker requires media_path and cannot be combined with caption or view_once"}
+	}
 	wa := c.waClient()
 	if !wa.IsConnected() {
 		return SendResult{Success: false, Message: "Not connected to WhatsApp"}
 	}
 
-	recipientJID, err := parseRecipient(recipient)
+	recipientJID, err := parseRecipient(opts.Recipient)
 	if err != nil {
 		return SendResult{Success: false, Message: err.Error()}
 	}
@@ -62,9 +66,7 @@ func (c *Client) send(ctx context.Context, recipient, message, mediaPath string,
 		return SendResult{Success: false, Message: err.Error()}
 	}
 
-	return c.sendPrepared(ctx, wa, recipientJID, SendMediaOptions{
-		Recipient: recipient, Caption: message, MediaPath: mediaPath, ViewOnce: viewOnce,
-	}, false)
+	return c.sendPrepared(ctx, wa, recipientJID, opts, false)
 }
 
 // sendPrepared is shared by direct sends and single-use transfer admissions.
@@ -78,7 +80,17 @@ func (c *Client) sendPrepared(ctx context.Context, wa *whatsmeow.Client, recipie
 		return SendResult{Message: "WhatsApp session or upload no longer available"}
 	}
 	msg := &waProto.Message{}
-	if opts.MediaPath != "" {
+	if opts.AsSticker {
+		upload := c.stickerUpload
+		if upload == nil {
+			upload = wa.Upload
+		}
+		sticker, err := c.uploadSticker(ctx, opts.MediaPath, upload)
+		if err != nil {
+			return SendResult{Message: err.Error()}
+		}
+		msg.StickerMessage = sticker
+	} else if opts.MediaPath != "" {
 		if err := c.attachMedia(ctx, wa, msg, opts.MediaPath, opts.Caption, opts.ViewOnce); err != nil {
 			if transfer {
 				return SendResult{Message: "Could not prepare or upload the attachment to WhatsApp"}
@@ -181,6 +193,8 @@ func applyDisappearingTimer(msg *waProto.Message, seconds uint32) {
 	switch {
 	case msg.ExtendedTextMessage != nil:
 		ci = &msg.ExtendedTextMessage.ContextInfo
+	case msg.StickerMessage != nil:
+		ci = &msg.StickerMessage.ContextInfo
 	case msg.ImageMessage != nil:
 		ci = &msg.ImageMessage.ContextInfo
 	case msg.VideoMessage != nil:

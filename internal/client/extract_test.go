@@ -139,6 +139,7 @@ func TestExtractMediaInfo_GeneratedFilenamesAreStable(t *testing.T) {
 		want string
 		msg  *waProto.Message
 	}{
+		{"sticker", "sticker_aabbcc.webp", &waProto.Message{StickerMessage: &waProto.StickerMessage{FileSHA256: sha}}},
 		{"image", "image_aabbcc.jpg", &waProto.Message{ImageMessage: &waProto.ImageMessage{FileSHA256: sha}}},
 		{"video", "video_aabbcc.mp4", &waProto.Message{VideoMessage: &waProto.VideoMessage{FileSHA256: sha}}},
 		{"audio", "audio_aabbcc.ogg", &waProto.Message{AudioMessage: &waProto.AudioMessage{FileSHA256: sha}}},
@@ -151,6 +152,18 @@ func TestExtractMediaInfo_GeneratedFilenamesAreStable(t *testing.T) {
 				t.Fatalf("filenames not stable: %q %q, want %q", first, second, tc.want)
 			}
 		})
+	}
+}
+
+func TestExtractMediaInfo_Sticker(t *testing.T) {
+	msg := &waProto.Message{StickerMessage: &waProto.StickerMessage{
+		URL: proto.String("https://example.invalid/sticker"), DirectPath: proto.String("/sticker"),
+		MediaKey: []byte{1}, FileSHA256: []byte{2}, FileEncSHA256: []byte{3}, FileLength: proto.Uint64(4),
+	}}
+	kind, name, url, path, key, sha, encryptedSHA, length := extractMediaInfo(msg)
+	if kind != "sticker" || name != "sticker_02.webp" || url != "https://example.invalid/sticker" || path != "/sticker" ||
+		string(key) != "\x01" || string(sha) != "\x02" || string(encryptedSHA) != "\x03" || length != 4 {
+		t.Fatalf("sticker metadata lost: %q %q %q %q %v %v %v %d", kind, name, url, path, key, sha, encryptedSHA, length)
 	}
 }
 

@@ -30,8 +30,8 @@ const inlineMediaMaxBytes = 5 * 1024 * 1024
 
 // downloadMediaResult builds the CallToolResult returned by the download_media
 // tool. The first content block is always the JSON summary (backwards
-// compatible with callers that read content[0].text). For successful image
-// or audio downloads whose file is at most inlineMediaMaxBytes, a second
+// compatible with callers that read content[0].text). For successful image,
+// sticker or audio downloads whose file is at most inlineMediaMaxBytes, a second
 // ImageContent / AudioContent block is appended with the base64-encoded
 // bytes so remote MCP clients can view the payload without SCPing from the
 // daemon host.
@@ -47,7 +47,7 @@ func downloadMediaResult(r client.DownloadResult) (*mcp.CallToolResult, error) {
 	}
 	contents := []mcp.Content{mcp.NewTextContent(string(b))}
 
-	if r.Success && (r.MediaType == "image" || r.MediaType == "audio") && r.Path != "" {
+	if r.Success && (r.MediaType == "image" || r.MediaType == "sticker" || r.MediaType == "audio") && r.Path != "" {
 		if inlined, ok := readInlineMedia(r.Path, r.MediaType); ok {
 			contents = append(contents, inlined)
 		}
@@ -70,7 +70,7 @@ func readInlineMedia(path, mediaType string) (mcp.Content, bool) {
 	mimeType := sniffResourceMIME(data, mediaType)
 	encoded := base64.StdEncoding.EncodeToString(data)
 	switch mediaType {
-	case "image":
+	case "image", "sticker":
 		return mcp.NewImageContent(encoded, mimeType), true
 	case "audio":
 		return mcp.NewAudioContent(encoded, mimeType), true

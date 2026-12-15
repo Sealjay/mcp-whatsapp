@@ -699,6 +699,11 @@ func extractMediaInfo(msg *waProto.Message) (mediaType, filename, url, directPat
 	if msg == nil {
 		return "", "", "", "", nil, nil, nil, 0
 	}
+	if sticker := msg.GetStickerMessage(); sticker != nil {
+		return "sticker", generatedMediaFilename("sticker", sticker.GetFileSHA256(), ".webp"),
+			sticker.GetURL(), sticker.GetDirectPath(),
+			sticker.GetMediaKey(), sticker.GetFileSHA256(), sticker.GetFileEncSHA256(), sticker.GetFileLength()
+	}
 
 	if img := msg.GetImageMessage(); img != nil {
 		return "image", generatedMediaFilename("image", img.GetFileSHA256(), ".jpg"),

@@ -91,6 +91,7 @@ type Client struct {
 	// rate-limited sendMessage); tests replace them.
 	isConnected   func() bool
 	sendAppState  func(context.Context, appstate.PatchInfo) error
+	stickerUpload func(context.Context, []byte, whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
 	waSend        func(context.Context, types.JID, *waProto.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 	fetchAppState func(context.Context, appstate.WAPatchName, bool, bool) error
 }
