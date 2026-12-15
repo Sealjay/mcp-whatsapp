@@ -25,7 +25,7 @@ type MediaFile interface {
 
 type AdmittedTransferSend interface {
 	Valid() bool
-	Send(context.Context, string) SendResult
+	Send(context.Context, *os.File) SendResult
 }
 
 type SendOptions struct {
@@ -36,3 +36,5 @@ type SendResult struct {
 	Success     bool
 	Message, ID string
 }
+
+const MaxImportBytes = 32 << 20

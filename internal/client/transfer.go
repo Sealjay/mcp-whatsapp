@@ -157,13 +157,13 @@ type transferAdmission struct {
 }
 
 func (a *transferAdmission) Valid() bool { return a.c.validTransferSession(a.wa) }
-func (a *transferAdmission) Send(ctx context.Context, path string) port.SendResult {
+func (a *transferAdmission) Send(ctx context.Context, file *os.File) port.SendResult {
 	unavailable := port.SendResult{Message: "WhatsApp session or upload no longer available"}
 	if !a.Valid() || ctx.Err() != nil {
 		return unavailable
 	}
 	opts := a.opts
-	opts.MediaPath = path
+	opts.MediaPath = filepath.Base(file.Name())
 	timer, err := a.c.disappearingTimer(ctx, a.wa, a.recipient)
 	if err != nil {
 		return port.SendResult{Message: err.Error()}
@@ -172,7 +172,11 @@ func (a *transferAdmission) Send(ctx context.Context, path string) port.SendResu
 		return unavailable
 	}
 	msg := &waProto.Message{}
-	if err := a.c.attachMedia(ctx, a.wa, msg, opts); err != nil {
+	data, err := io.ReadAll(io.LimitReader(file, port.MaxImportBytes+1))
+	if err != nil || len(data) == 0 || len(data) > port.MaxImportBytes {
+		return port.SendResult{Message: "Invalid staged attachment"}
+	}
+	if err := a.c.uploadMedia(ctx, a.wa, msg, opts.MediaPath, opts.Caption, opts.ViewOnce, data); err != nil {
 		return port.SendResult{Message: "Could not prepare or upload the attachment to WhatsApp"}
 	}
 	applyDisappearingTimer(msg, timer)

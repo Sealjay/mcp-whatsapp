@@ -294,7 +294,14 @@ func (b *backend) upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "upload admission expired or invalid", http.StatusConflict)
 		return
 	}
-	writeBackendJSON(w, admission.send.Send(r.Context(), filepath.Join(dir, name)))
+	// Keep the root open: pass the confined read descriptor, not an HTTP-derived path.
+	staged, err := root.Open(name)
+	if err != nil {
+		http.Error(w, "cannot open staged attachment", http.StatusInternalServerError)
+		return
+	}
+	defer staged.Close()
+	writeBackendJSON(w, admission.send.Send(r.Context(), staged))
 }
 
 func (b *backend) prune(now time.Time) {

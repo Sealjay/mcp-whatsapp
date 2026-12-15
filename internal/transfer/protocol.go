@@ -1,6 +1,8 @@
 package transfer
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/transfer/port"
+
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -22,7 +24,7 @@ const (
 	CapabilitiesPath = "/capabilities"
 
 	GrantTTL              = 5 * time.Minute
-	MaxImportBytes        = 32 << 20
+	MaxImportBytes        = port.MaxImportBytes
 	maxLinks              = 128
 	adapterInstanceHeader = "X-Transfer-Adapter-Instance"
 )

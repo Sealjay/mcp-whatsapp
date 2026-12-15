@@ -104,8 +104,7 @@ func (c *Client) send(ctx context.Context, opts SendMediaOptions) SendResult {
 	return c.sendPrepared(ctx, wa, recipientJID, opts)
 }
 
-// sendPrepared is shared by direct sends and single-use transfer admissions.
-// Both paths charge the limiter before reaching here.
+// sendPrepared builds a direct message after rate admission.
 func (c *Client) sendPrepared(ctx context.Context, wa *whatsmeow.Client, recipient types.JID, opts SendMediaOptions) SendResult {
 	timer, err := c.disappearingTimer(ctx, wa, recipient)
 	if err != nil {
@@ -321,7 +320,7 @@ func parseRecipient(recipient string) (types.JID, error) {
 // as view-once. DocumentMessage has no view-once support in WhatsApp clients,
 // so the flag is silently ignored for documents.
 func (c *Client) attachMedia(ctx context.Context, wa *whatsmeow.Client, msg *waProto.Message, opts SendMediaOptions) error {
-	mediaPath, caption, viewOnce := opts.MediaPath, opts.Caption, opts.ViewOnce
+	mediaPath := opts.MediaPath
 	mediaData := opts.convertedVoice
 	if mediaData == nil {
 		safePath, err := c.ValidateMediaPath(mediaPath)
@@ -334,6 +333,12 @@ func (c *Client) attachMedia(ctx context.Context, wa *whatsmeow.Client, msg *waP
 			return fmt.Errorf("read media file: %w", err)
 		}
 	}
+	return c.uploadMedia(ctx, wa, msg, mediaPath, opts.Caption, opts.ViewOnce, mediaData)
+}
+
+// uploadMedia takes verified input bytes. The display name determines the
+// attachment kind but is never opened as a path.
+func (c *Client) uploadMedia(ctx context.Context, wa *whatsmeow.Client, msg *waProto.Message, mediaPath, caption string, viewOnce bool, mediaData []byte) error {
 	mediaType, mimeType := mediaTypeFromExt(mediaPath)
 	resp, err := wa.Upload(ctx, mediaData, mediaType)
 	if err != nil {
