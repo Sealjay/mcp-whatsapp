@@ -102,10 +102,17 @@ func (s *Store) RepairOwnNumberChatNames(ctx context.Context) error {
 // searchContactNames returns address-book contacts whose name or JID matches
 // the LIKE pattern, as a jid -> display-name map. Empty when the whatsmeow
 // store is unavailable.
-func (s *Store) searchContactNames(pattern string) map[string]string {
+func (s *Store) searchContactNames(pattern string, jids []string) map[string]string {
 	out := map[string]string{}
 	if s.whatsmeowDB == nil {
 		return out
+	}
+	filter := ""
+	args := []any{pattern, pattern, pattern, pattern, pattern}
+	if jids != nil {
+		clause, values := chatJIDsInClause("their_jid", jids)
+		filter = " AND " + clause
+		args = append(args, values...)
 	}
 	rows, err := s.whatsmeowDB.Query(`
 		SELECT their_jid, `+contactNameExpr+` AS name
@@ -113,8 +120,8 @@ func (s *Store) searchContactNames(pattern string) map[string]string {
 		WHERE their_jid LIKE '%@s.whatsapp.net'
 		  AND (LOWER(full_name) LIKE LOWER(?) OR LOWER(push_name) LIKE LOWER(?)
 		    OR LOWER(first_name) LIKE LOWER(?) OR LOWER(business_name) LIKE LOWER(?)
-		    OR their_jid LIKE ?)
-		LIMIT 50`, pattern, pattern, pattern, pattern, pattern)
+		    OR their_jid LIKE ?)`+filter+`
+		LIMIT 50`, args...)
 	if err != nil {
 		return out
 	}

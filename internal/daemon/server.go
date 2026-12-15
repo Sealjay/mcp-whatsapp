@@ -55,7 +55,8 @@ type Config struct {
 	MCPMount  func(mux *http.ServeMux)
 	AuthToken string
 	// PublicOrigin is an optional HTTPS browser origin for bearer-authenticated proxies.
-	PublicOrigin string
+	PublicOrigin   string
+	DisablePairing bool
 }
 
 // Server is the long-lived daemon process. Safe for a single Run call.
@@ -117,14 +118,11 @@ func (s *Server) BoundAddr() string {
 // blocks until ctx is cancelled. On cancel, performs the shutdown
 // sequence: drain HTTP → Disconnect driver.
 func (s *Server) Run(ctx context.Context) error {
-	mux := http.NewServeMux()
-	var coder pairCoder
-	if pc, ok := s.cfg.Driver.(pairCoder); ok {
-		coder = pc
+	if s.cfg.DisablePairing && !s.cfg.Driver.IsLoggedIn() {
+		return errors.New("chat allowlist requires a pre-paired device")
 	}
-	handlers := newPairHandlers(s.cache, s.cfg.Driver, coder)
-	handlers.flow = s.flow
-	handlers.mount(mux)
+	mux := http.NewServeMux()
+	s.mountPairing(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeProbe(w, http.StatusOK, "ok", true)
 	})
@@ -198,6 +196,19 @@ func (s *Server) Run(ctx context.Context) error {
 	return nil
 }
 
+func (s *Server) mountPairing(mux *http.ServeMux) {
+	if s.cfg.DisablePairing {
+		return
+	}
+	var coder pairCoder
+	if pc, ok := s.cfg.Driver.(pairCoder); ok {
+		coder = pc
+	}
+	handlers := newPairHandlers(s.cache, s.cfg.Driver, coder)
+	handlers.flow = s.flow
+	handlers.mount(mux)
+}
+
 func writeProbe(w http.ResponseWriter, code int, key string, value bool) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -208,6 +219,9 @@ func writeProbe(w http.ResponseWriter, code int, key string, value bool) {
 // bootDriver inspects the driver's IsLoggedIn and either starts pairing
 // or connects with the existing session. Safe to call only once per Run.
 func (s *Server) bootDriver(ctx context.Context) error {
+	if s.cfg.DisablePairing && !s.cfg.Driver.IsLoggedIn() {
+		return errors.New("chat allowlist requires a pre-paired device")
+	}
 	onPairSuccess := func() {
 		// Transition into Connect to install the LoggedOut handler.
 		_ = s.cfg.Driver.Connect(ctx, s.onLoggedOut())
@@ -228,7 +242,9 @@ func (s *Server) bootDriver(ctx context.Context) error {
 func (s *Server) onLoggedOut() func() {
 	return func() {
 		s.cache.Reset()
-		_ = s.flow.start()
+		if !s.cfg.DisablePairing {
+			_ = s.flow.start()
+		}
 	}
 }
 

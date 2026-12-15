@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,9 +45,22 @@ func (s *Server) registerSearchContacts() {
 		mcp.WithOpenWorldHintAnnotation(false),
 	)
 	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a searchContactsArgs) (*mcp.CallToolResult, error) {
-		contacts, err := s.client.Store().SearchContacts(ctx, a.Query)
+		var allowed []string
+		if s.allow != nil {
+			allowed = s.allow.List(ctx)
+		}
+		contacts, err := s.client.Store().SearchContactsIn(ctx, a.Query, allowed)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if s.allow != nil {
+			kept := contacts[:0]
+			for _, c := range contacts {
+				if s.allow.Allows(ctx, c.JID) {
+					kept = append(kept, c)
+				}
+			}
+			contacts = kept
 		}
 		return resultJSON(contacts)
 	}))
@@ -117,6 +131,22 @@ func (s *Server) registerListMessages() {
 			ContextBefore:  ctxBefore,
 			ContextAfter:   ctxAfter,
 		}
+		if s.allow != nil {
+			if a.ChatJID == "" {
+				params.ChatJIDs = s.allow.List(ctx)
+			} else {
+				jid, err := canonicalChatJID(a.ChatJID)
+				if err != nil {
+					return mcp.NewToolResultError(errChatNotAllowed.Error()), nil
+				}
+				params.ChatJIDs = s.allow.allowedForms(ctx, jid)
+				if len(params.ChatJIDs) == 0 {
+					return mcp.NewToolResultError(errChatNotAllowed.Error()), nil
+				}
+				a.ChatJID = jid
+				params.ChatJID = ""
+			}
+		}
 		if a.After != "" {
 			t, err := parseTimestamp(a.After)
 			if err != nil {
@@ -135,21 +165,28 @@ func (s *Server) registerListMessages() {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		out := s.client.Store().FormatMessagesList(ctx, msgs, true)
+		format := s.client.Store().FormatMessagesList
+		if s.allow != nil {
+			for i := range msgs {
+				s.hideOutsideQuote(ctx, &msgs[i])
+			}
+			format = s.client.Store().FormatScopedMessagesList
+		}
+		out := format(ctx, msgs, true)
 		if next != "" {
 			out += "next_cursor: " + next + "\n"
 		}
 		if a.Backfill {
-			cached := len(msgs)
+			matches := msgs
 			if params.IncludeContext {
 				params.IncludeContext = false
-				matches, _, countErr := s.client.Store().ListMessagesPage(ctx, params)
+				var countErr error
+				matches, _, countErr = s.client.Store().ListMessagesPage(ctx, params)
 				if countErr != nil {
 					return mcp.NewToolResultText(out + "backfill: not requested (could not count cached messages)\n"), nil
 				}
-				cached = len(matches)
 			}
-			out += s.autoBackfill(ctx, a, limit, cached)
+			out += s.autoBackfill(ctx, a, limit, matches)
 		}
 		return mcp.NewToolResultText(out), nil
 	}))
@@ -184,7 +221,11 @@ func (s *Server) registerListChats() {
 			sortBy = "last_active"
 		}
 		include := a.IncludeLastMessage == nil || *a.IncludeLastMessage
-		chats, err := s.client.Store().ListChats(ctx, a.Query, a.Limit, a.Page, include, sortBy)
+		var only []string
+		if s.allow != nil {
+			only = s.allow.List(ctx)
+		}
+		chats, err := s.client.Store().ListChatsIn(ctx, only, a.Query, a.Limit, a.Page, include, sortBy)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
@@ -211,14 +252,24 @@ func (s *Server) registerGetChat() {
 	)
 	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a getChatArgs) (*mcp.CallToolResult, error) {
 		include := a.IncludeLastMessage == nil || *a.IncludeLastMessage
-		chat, err := s.client.Store().GetChat(ctx, a.ChatJID, include)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+		forms := []string{a.ChatJID}
+		if s.allow != nil {
+			jid, err := canonicalChatJID(a.ChatJID)
+			if err != nil {
+				return mcp.NewToolResultError(errChatNotAllowed.Error()), nil
+			}
+			forms = s.allow.allowedForms(ctx, jid)
 		}
-		if chat == nil {
-			return mcp.NewToolResultText("null"), nil
+		for _, jid := range forms {
+			chat, err := s.client.Store().GetChat(ctx, jid, include)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if chat != nil {
+				return resultJSON(chat)
+			}
 		}
-		return resultJSON(chat)
+		return mcp.NewToolResultText("null"), nil
 	}))
 }
 
@@ -249,9 +300,29 @@ func (s *Server) registerGetMessageContext() {
 		if after <= 0 {
 			after = 5
 		}
-		ctxResult, err := s.client.Store().GetMessageContext(ctx, a.MessageID, before, after)
+		var allowed []string
+		if s.allow != nil {
+			allowed = s.allow.List(ctx)
+		}
+		ctxResult, err := s.client.Store().GetMessageContextIn(ctx, a.MessageID, before, after, allowed)
+		if s.allow != nil && (err != nil || !s.allow.Allows(ctx, ctxResult.Message.ChatJID)) {
+			// Uniform answer: never reveal whether the ID exists in another chat.
+			return mcp.NewToolResultError(fmt.Sprintf("message with ID %s not found in the allowed chats", a.MessageID)), nil
+		}
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if s.allow != nil {
+			s.hideOutsideQuote(ctx, &ctxResult.Message)
+			for i := range ctxResult.Before {
+				s.hideOutsideQuote(ctx, &ctxResult.Before[i])
+			}
+			for i := range ctxResult.After {
+				s.hideOutsideQuote(ctx, &ctxResult.After[i])
+			}
+			if ctxResult.QuotedMessage != nil {
+				s.hideOutsideQuote(ctx, ctxResult.QuotedMessage)
+			}
 		}
 		return resultJSON(ctxResult)
 	}))
@@ -289,7 +360,7 @@ func (s *Server) registerIsOnWhatsApp() {
 
 func (s *Server) registerGetStatus() {
 	tool := mcp.NewTool("get_status",
-		mcp.WithDescription("Report the WhatsApp connection state and its transition time, paired account, and read-only mode. Read-only with no side effects; use after connection errors, or use pairing_status to obtain the linking QR. Returns `{connected, paired, connection_state, connection_state_since, read_only, own_jid?, own_phone?, hint?}`; `hint` gives the pairing UI when unpaired."),
+		mcp.WithDescription("Report the WhatsApp connection state and its transition time, paired account, and read-only mode. Read-only with no side effects; use when other tools fail with auth or connection errors. Returns `{connected, paired, connection_state, connection_state_since, read_only, own_jid?, own_phone?, hint?}`; `hint` gives the pairing UI when unpaired. In allowed-chats mode, account identifiers and pairing hints are omitted."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),
@@ -304,12 +375,16 @@ func (s *Server) registerGetStatus() {
 		status["connection_state"] = connection.State
 		status["connection_state_since"] = connection.Since
 		if wa := s.client.WA(); wa != nil && wa.Store != nil && wa.Store.ID != nil {
-			status["own_jid"] = wa.Store.ID.String()
-			status["own_phone"] = wa.Store.ID.User
+			if s.allow == nil {
+				status["own_jid"] = wa.Store.ID.String()
+				status["own_phone"] = wa.Store.ID.User
+			}
 			status["paired"] = true
 		} else {
 			status["paired"] = false
-			status["hint"] = "Not paired. Open /pair on this server in a browser to scan QR (default: http://127.0.0.1:8765/pair)."
+			if s.allow == nil {
+				status["hint"] = "Not paired. Open /pair on this server in a browser to scan QR (default: http://127.0.0.1:8765/pair)."
+			}
 		}
 		return resultJSON(status)
 	})
@@ -375,7 +450,7 @@ func (s *Server) registerPairingStatus() {
 }
 
 // autoBackfill serialises the daemon-wide cooldown, including in-flight sends.
-func (s *Server) autoBackfill(ctx context.Context, a listMessagesArgs, limit, cached int) string {
+func (s *Server) autoBackfill(ctx context.Context, a listMessagesArgs, limit int, matches []store.Message) string {
 	if a.ChatJID == "" || a.After != "" || a.Before != "" || a.SenderPhoneNumber != "" || a.Query != "" || a.Cursor != "" || a.Page != 0 {
 		return "backfill: not requested (requires one chat and an unfiltered first page)\n"
 	}
@@ -383,11 +458,23 @@ func (s *Server) autoBackfill(ctx context.Context, a listMessagesArgs, limit, ca
 	if err != nil || jid.User == "" || jid.String() != a.ChatJID || (jid.Server != types.DefaultUserServer && jid.Server != types.HiddenUserServer && jid.Server != types.GroupServer) || jid.Device != 0 || jid.RawAgent != 0 || jid.Integrator != 0 || len(jid.User) > 32 || strings.Trim(jid.User, "0123456789-") != "" || (jid.Server != types.GroupServer && strings.Contains(jid.User, "-")) {
 		return "backfill: not requested (invalid chat JID)\n"
 	}
-	if cached >= limit {
+	if len(matches) >= limit {
 		return "backfill: not needed (page is full)\n"
 	}
-	if cached == 0 {
+	if len(matches) == 0 {
 		return "backfill: not requested (no cached anchor)\n"
+	}
+	target := a.ChatJID
+	if s.allow != nil {
+		target = matches[0].ChatJID
+		for _, m := range matches[1:] {
+			if m.ChatJID != target {
+				return "backfill: not requested (cached messages use both chat addresses)\n"
+			}
+		}
+		if !slices.Contains(s.allow.allowedForms(ctx, a.ChatJID), target) {
+			return "backfill: not requested (chat not allowed)\n"
+		}
 	}
 	// ponytail: one daemon-wide cooldown; use per-chat reservations if throughput matters.
 	s.backfillMu.Lock()
@@ -398,12 +485,12 @@ func (s *Server) autoBackfill(ctx context.Context, a listMessagesArgs, limit, ca
 	// Reserve through preflight and send so concurrent callers cannot duplicate it.
 	s.backfillInFlight = true
 	s.backfillMu.Unlock()
-	count := min(50, limit-cached)
+	count := min(50, limit-len(matches))
 	send := s.backfillSend
 	if send == nil {
 		send = s.client.BackfillHistory
 	}
-	outcome, err := send(ctx, a.ChatJID, count)
+	outcome, err := send(ctx, target, count)
 	s.backfillMu.Lock()
 	s.backfillInFlight = false
 	if outcome == client.HistorySyncAttempted {
@@ -417,4 +504,10 @@ func (s *Server) autoBackfill(ctx context.Context, a listMessagesArgs, limit, ca
 		return "backfill: not requested (" + err.Error() + ")\n"
 	}
 	return fmt.Sprintf("backfill: requested up to %d older messages; delivery is pending, re-query shortly\n", count)
+}
+
+func (s *Server) hideOutsideQuote(ctx context.Context, m *store.Message) {
+	if m.QuotedMessageID != "" && (m.QuotedChatJID == "" || !s.allow.Allows(ctx, m.QuotedChatJID)) {
+		m.QuotedMessageID, m.QuotedChatJID, m.QuotedSenderJID, m.QuotedText = "", "", "", ""
+	}
 }

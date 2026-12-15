@@ -55,7 +55,27 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	archiveBudget := fs.Int64("archive-budget", client.DefaultArchiveBudget, "total archive budget in bytes")
 	fs.BoolVar(&readOnly, "read-only", readOnly, "exclude tools that send or mutate WhatsApp (env WHATSAPP_MCP_READ_ONLY)")
 	fs.BoolVar(&labelsEnabled, "enable-labels", labelsEnabled, "enable WhatsApp Business label sync and tools (env WHATSAPP_MCP_LABELS)")
+	allowedChatsRaw := fs.String("allowed-chats", os.Getenv("WHATSAPP_MCP_ALLOWED_CHATS"), "restrict all tools to these chats: comma-separated phone numbers, JIDs, LIDs or group JIDs (env WHATSAPP_MCP_ALLOWED_CHATS)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	allowedChats, err := mcpsrv.ParseChatAllowlist(*allowedChatsRaw)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "-allowed-chats: %v\n", err)
+		return 2
+	}
+	_, allowlistConfigured := os.LookupEnv("WHATSAPP_MCP_ALLOWED_CHATS")
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "allowed-chats" {
+			allowlistConfigured = true
+		}
+	})
+	if allowlistConfigured && len(allowedChats) == 0 {
+		fmt.Fprintln(os.Stderr, "-allowed-chats must contain at least one chat")
+		return 2
+	}
+	if len(allowedChats) > 0 && *transferAddr != "" {
+		fmt.Fprintln(os.Stderr, "-allowed-chats cannot be combined with -transfer-addr: the transfer listener is not restricted to the allowlist")
 		return 2
 	}
 	fullHistory, fullHistoryErr := resolveFullHistory(fs, *fullHistoryFlag, os.Getenv)
@@ -156,22 +176,27 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	// to the MCP server (so pairing_status can surface the live QR), then
 	// mount the MCP HTTP handler back onto the daemon.
 	d, err := daemon.New(daemon.Config{
-		Addr:         addr,
-		Driver:       drv,
-		AuthToken:    authToken,
-		PublicOrigin: os.Getenv("WHATSAPP_MCP_PUBLIC_ORIGIN"),
+		Addr:           addr,
+		Driver:         drv,
+		AuthToken:      authToken,
+		PublicOrigin:   os.Getenv("WHATSAPP_MCP_PUBLIC_ORIGIN"),
+		DisablePairing: len(allowedChats) > 0,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "daemon.New: %v\n", err)
 		return 1
 	}
 
-	var mcpServer *mcpsrv.Server
-	if readOnly {
-		mcpServer = mcpsrv.NewReadOnlyServer(c, d.Cache(), labelsEnabled)
+	mcpServer := mcpsrv.NewServerWithOptions(c, d.Cache(), mcpsrv.Options{
+		ReadOnly:      readOnly,
+		LabelsEnabled: labelsEnabled,
+		AllowedChats:  allowedChats,
+	})
+	if readOnly && len(allowedChats) == 0 {
 		fmt.Fprintln(os.Stderr, "read-only mode: WhatsApp mutation tools are disabled; /pair remains available to the operator")
-	} else {
-		mcpServer = mcpsrv.NewServer(c, d.Cache(), labelsEnabled)
+	}
+	if len(allowedChats) > 0 {
+		fmt.Fprintf(os.Stderr, "chat allowlist: tools are restricted to %d chat(s); account-wide tools are disabled\n", len(allowedChats))
 	}
 	if labelsEnabled {
 		fmt.Fprintln(os.Stderr, "WhatsApp Business label sync and tools are enabled")
@@ -203,8 +228,12 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 		fmt.Fprintf(os.Stderr, "private transfer listener on http://%s\n", ln.Addr())
 	}
 
-	fmt.Fprintf(os.Stderr, "whatsapp-mcp listening on http://%s (MCP at /mcp, pairing at /pair)\n", addr)
-	if !c.IsLoggedIn() {
+	if len(allowedChats) > 0 {
+		fmt.Fprintf(os.Stderr, "whatsapp-mcp listening on http://%s (MCP at /mcp; pairing disabled)\n", addr)
+	} else {
+		fmt.Fprintf(os.Stderr, "whatsapp-mcp listening on http://%s (MCP at /mcp, pairing at /pair)\n", addr)
+	}
+	if len(allowedChats) == 0 && !c.IsLoggedIn() {
 		fmt.Fprintf(os.Stderr, "unpaired: open http://%s/pair to scan QR\n", addr)
 	}
 	runErr := d.Run(ctx)

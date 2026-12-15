@@ -50,7 +50,11 @@ func TestListChats_QueryPlanPaginatesBeforeMessageJoin(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sqlText := listChatsSQL(tc.hasQuery, true, tc.sortBy)
+			where := ""
+			if tc.hasQuery {
+				where = " WHERE (LOWER(chats.name) LIKE LOWER(?) OR chats.jid LIKE ?)"
+			}
+			sqlText := listChatsSQL(where, true, tc.sortBy)
 			details := explainPlan(t, s, sqlText, tc.args...)
 			plan := strings.Join(details, "\n")
 			t.Logf("EXPLAIN QUERY PLAN (%s):\n%s", tc.name, plan)
@@ -80,7 +84,7 @@ func TestListChats_QueryPlanPaginatesBeforeMessageJoin(t *testing.T) {
 	}
 
 	t.Run("without_last_message_skips_messages", func(t *testing.T) {
-		sqlText := listChatsSQL(false, false, "last_active")
+		sqlText := listChatsSQL("", false, "last_active")
 		details := explainPlan(t, s, sqlText, 20, 0)
 		plan := strings.Join(details, "\n")
 		if strings.Contains(plan, "messages") {
