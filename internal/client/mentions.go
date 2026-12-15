@@ -6,9 +6,7 @@ import (
 	"strings"
 	"unicode"
 
-	waProto "go.mau.fi/whatsmeow/binary/proto"
 	"go.mau.fi/whatsmeow/types"
-	"google.golang.org/protobuf/proto"
 )
 
 // SendWithMentions sends text with explicit group participant mentions.
@@ -22,13 +20,9 @@ func (c *Client) SendWithMentions(ctx context.Context, recipient, message string
 		chat != chat.ToNonAD() || chat.String() != strings.TrimSpace(recipient) {
 		return SendResult{Message: "mentions require a full group recipient JID"}
 	}
-	targets := make([]types.JID, 0, len(mentions))
-	for i, raw := range mentions {
-		user, server, _ := strings.Cut(raw, "@")
-		if user == "" || !isAllDigits(user) || (server != types.DefaultUserServer && server != types.HiddenUserServer) {
-			return SendResult{Message: fmt.Sprintf("mentions[%d] must be a full, non-device @s.whatsapp.net or @lid user JID", i)}
-		}
-		targets = append(targets, types.NewJID(user, server))
+	targets, err := parseMentionTargets(mentions)
+	if err != nil {
+		return SendResult{Message: err.Error()}
 	}
 	if !c.isConnected() {
 		return SendResult{Message: "Not connected to WhatsApp"}
@@ -47,14 +41,21 @@ func (c *Client) SendWithMentions(ctx context.Context, recipient, message string
 	}
 
 	opts := SendMediaOptions{Recipient: recipient, Caption: message, linkPreview: linkPreview}
-	ext := c.textLinkPreview(ctx, opts)
-	if ext == nil {
-		ext = &waProto.ExtendedTextMessage{Text: proto.String(message)}
-	}
-	ext.ContextInfo = &waProto.ContextInfo{MentionedJID: mentioned}
-	msg := &waProto.Message{ExtendedTextMessage: ext}
+	msg := c.textMessage(ctx, opts, mentioned)
 	applyDisappearingTimer(msg, group.DisappearingTimer)
 	return c.sendPayload(ctx, wa, chat, opts, false, msg)
+}
+
+func parseMentionTargets(mentions []string) ([]types.JID, error) {
+	targets := make([]types.JID, 0, len(mentions))
+	for i, raw := range mentions {
+		user, server, _ := strings.Cut(raw, "@")
+		if user == "" || !isAllDigits(user) || (server != types.DefaultUserServer && server != types.HiddenUserServer) {
+			return nil, fmt.Errorf("mentions[%d] must be a full, non-device @s.whatsapp.net or @lid user JID", i)
+		}
+		targets = append(targets, types.NewJID(user, server))
+	}
+	return targets, nil
 }
 
 func resolveMentions(group *types.GroupInfo, message string, targets []types.JID) ([]string, error) {

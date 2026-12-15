@@ -93,11 +93,12 @@ type Client struct {
 	// isConnected and waSend are wa's IsConnected and SendMessage, used by
 	// SendReply, SendReaction, polls and contact cards (waSend through the
 	// rate-limited sendMessage); tests replace them.
-	isConnected   func() bool
-	sendAppState  func(context.Context, appstate.PatchInfo) error
-	stickerUpload func(context.Context, []byte, whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
-	waSend        func(context.Context, types.JID, *waProto.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
-	fetchAppState func(context.Context, appstate.WAPatchName, bool, bool) error
+	isConnected       func() bool
+	keyedMarkChatRead func(context.Context, *whatsmeow.Client, string, int) (int, error)
+	sendAppState      func(context.Context, appstate.PatchInfo) error
+	stickerUpload     func(context.Context, []byte, whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
+	waSend            func(context.Context, types.JID, *waProto.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
+	fetchAppState     func(context.Context, appstate.WAPatchName, bool, bool) error
 	// linkPreview builds link previews for text sends; nil disables them.
 	linkPreview *linkPreviewer
 }

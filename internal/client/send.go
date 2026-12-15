@@ -25,6 +25,7 @@ type SendResult struct {
 	Success bool
 	Message string
 	ID      string
+	Outcome string `json:"Outcome,omitempty"`
 }
 
 // SendMediaOptions bundles the inputs to SendMediaWithOptions so callers can
@@ -103,10 +104,8 @@ func (c *Client) sendPrepared(ctx context.Context, wa *whatsmeow.Client, recipie
 			}
 			return SendResult{Message: err.Error()}
 		}
-	} else if ext := c.textLinkPreview(ctx, opts); ext != nil {
-		msg.ExtendedTextMessage = ext
 	} else {
-		msg.Conversation = proto.String(opts.Caption)
+		msg = c.textMessage(ctx, opts, nil)
 	}
 	applyDisappearingTimer(msg, timer)
 
@@ -127,6 +126,20 @@ func (c *Client) sendPayload(ctx context.Context, wa *whatsmeow.Client, recipien
 		Message: fmt.Sprintf("Message sent to %s", opts.Recipient),
 		ID:      resp.ID,
 	}
+}
+
+func (c *Client) textMessage(ctx context.Context, opts SendMediaOptions, mentions []string) *waProto.Message {
+	ext := c.textLinkPreview(ctx, opts)
+	if len(mentions) > 0 {
+		if ext == nil {
+			ext = &waProto.ExtendedTextMessage{Text: proto.String(opts.Caption)}
+		}
+		ext.ContextInfo = &waProto.ContextInfo{MentionedJID: mentions}
+	}
+	if ext != nil {
+		return &waProto.Message{ExtendedTextMessage: ext}
+	}
+	return &waProto.Message{Conversation: proto.String(opts.Caption)}
 }
 
 // textLinkPreview returns the ExtendedTextMessage carrying a link preview for
@@ -187,11 +200,11 @@ func (c *Client) sendMessageWithSession(ctx context.Context, wa *whatsmeow.Clien
 	return c.sendWithSession(ctx, wa, to, msg)
 }
 
-func (c *Client) sendWithSession(ctx context.Context, wa *whatsmeow.Client, to types.JID, msg *waProto.Message) (whatsmeow.SendResponse, error) {
+func (c *Client) sendWithSession(ctx context.Context, wa *whatsmeow.Client, to types.JID, msg *waProto.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 	if c.waSend != nil {
-		return c.waSend(ctx, to, msg)
+		return c.waSend(ctx, to, msg, extra...)
 	}
-	return wa.SendMessage(ctx, to, msg)
+	return wa.SendMessage(ctx, to, msg, extra...)
 }
 
 func (c *Client) disappearingTimer(ctx context.Context, wa *whatsmeow.Client, chat types.JID) (uint32, error) {
@@ -467,18 +480,20 @@ func documentMimeType(ext string) string {
 // stays complete regardless of device multiplexing. A reply keeps the ID,
 // chat and sender of the message it quotes.
 func (c *Client) persistSent(ctx context.Context, recipientJID types.JID, msgID, message, mediaPath string, msg *waProto.Message) {
-	chatJID := c.cacheChatJID(recipientJID)
-
 	chatName := c.resolveChatNameFallback(ctx, recipientJID, "")
+	c.persistSentWithName(ctx, c.waClient(), recipientJID, msgID, message, mediaPath, msg, chatName)
+}
 
+func (c *Client) persistSentWithName(ctx context.Context, wa *whatsmeow.Client, recipientJID types.JID, msgID, message, mediaPath string, msg *waProto.Message, chatName string) {
+	chatJID := c.cacheChatJID(recipientJID)
 	now := time.Now()
 	if err := c.store.StoreChat(chatJID, chatName, now); err != nil {
 		c.log.Warnf("Failed to store chat for sent message: %v", err)
 	}
 
 	ourJID := ""
-	if c.waClient().Store.ID != nil {
-		ourJID = c.waClient().Store.ID.User
+	if wa != nil && wa.Store != nil && wa.Store.ID != nil {
+		ourJID = wa.Store.ID.User
 	}
 
 	var (
@@ -513,5 +528,5 @@ func (c *Client) persistSent(ctx context.Context, recipientJID types.JID, msgID,
 	if m.Event != nil {
 		c.replayCalendarEventEdits(ctx, recipientJID.ToNonAD().String())
 	}
-	c.log.Infof("[%s] -> %s [%s]: %s", now.Format("2006-01-02 15:04:05"), c.redactor.JID(chatJID), c.redactor.MsgID(msgID), c.redactor.Body(message))
+	c.log.Infof("[%s] -> %s [%s]", now.Format("2006-01-02 15:04:05"), c.redactor.JID(chatJID), c.redactor.MsgID(msgID))
 }

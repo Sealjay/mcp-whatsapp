@@ -204,6 +204,17 @@ To mention group members with `send_message`, pass their full, non-device JIDs i
 
 For a LID-addressed group, use the participant's LID digits in the message token. The array accepts either known JID form, once per member. Invalid or ambiguous mentions return `Success: false` without sending. Omit `mentions` or pass `[]` for ordinary text.
 
+To retry safely, supply a `client_message_id` of 1–128 printable characters. If the connection drops, repeat **the same request with the same ID**. Once reserved, the ID covers the recipient, text, ordered mentions, `mark_chat_read` and `link_preview`. A retry returns the stored result without repeating the send, preview or read receipt. Leave the ID out for the original behaviour.
+
+| `Outcome` | What to do |
+| --- | --- |
+| `confirmed` | WhatsApp acknowledged the message. `ID` is its WhatsApp message ID, not proof of delivery. |
+| `unknown` | The call may still be running or WhatsApp may have received the message. Retry with the same ID to check. Check the chat before using a new ID. |
+| `conflict` | You changed a reserved request. Use the original arguments to check its outcome. |
+| `refused` | This call did not send a message. Resolve the reported problem. A reserved refusal is final for that ID. |
+
+Each account can reserve 10,000 IDs. Records never expire. At capacity, existing IDs still work but new ones are refused. The retry record stores keyed hashes, the WhatsApp ID and the outcome, not the raw key or text. Sent messages are cached as usual. Back up `send-ledger.key` with `messages.db`. If the key is missing or mismatched, restore the matching pair and restart. A fresh store or an older backup cannot protect against attempts it never recorded.
+
 ### WhatsApp Business labels (opt-in)
 
 Enable with `serve -enable-labels` or `WHATSAPP_MCP_LABELS=1`. Label tools are not advertised by default. When enabled, the server captures label changes and performs a one-time full app-state sync; `resync_labels` can refresh the local cache later. All four are read-only tools and are available in read-only mode. Personal accounts normally return an empty list.
@@ -459,7 +470,7 @@ Do this only when nothing above works. It is not a routine fix.
 1. Stop the daemon **and** any supervisor (launchd, systemd, Docker restart policy) that would restart it.
 2. Work out the actual `-store` directory in use (the default `./store` depends on the working directory).
 3. Back up the **whole** store directory privately. It holds your credentials and downloaded media.
-4. Understand the cost. Removing `messages.db` loses cached history, transcripts, and media metadata and keys. Removing `whatsapp.db` loses the device identity, so you must pair again.
+4. Understand the cost. Removing `messages.db` loses cached history, transcripts, media metadata and keys, **and all protection against duplicate sends**. Reusing an old `client_message_id` after rebuilding can send a message twice, even if you kept `send-ledger.key`. Removing `whatsapp.db` loses the device identity, so you must pair again.
 5. After the backup, remove only the two named database files, `messages.db` and `whatsapp.db`, not the whole directory.
 6. Pair again, either with `login` while `serve` is stopped, or with `serve` and `/pair`. `-full-history` applies only to this new pairing.
 7. Expect an empty cache and no guarantee of completeness: what comes back is what WhatsApp chooses to send.

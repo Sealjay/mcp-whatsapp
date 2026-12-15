@@ -50,16 +50,23 @@ func newOfflinePairedClient(t *testing.T, limiter *ratelimit.Limiter) (*Client, 
 	c.limiter = limiter
 	c.isConnected = func() bool { return true }
 	sent := &[]sentMessage{}
-	c.waSend = func(_ context.Context, to types.JID, msg *waProto.Message, _ ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
-		*sent = append(*sent, sentMessage{to: to, msg: msg})
-		return whatsmeow.SendResponse{ID: types.MessageID(fmt.Sprintf("SENT-%d", len(*sent)))}, nil
+	c.waSend = func(_ context.Context, to types.JID, msg *waProto.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		var id types.MessageID
+		if len(extra) == 1 && extra[0].ID != "" {
+			id = extra[0].ID
+		} else {
+			id = types.MessageID(fmt.Sprintf("SENT-%d", len(*sent)+1))
+		}
+		*sent = append(*sent, sentMessage{to: to, msg: msg, sendID: id})
+		return whatsmeow.SendResponse{ID: id}, nil
 	}
 	return c, sent
 }
 
 type sentMessage struct {
-	to  types.JID
-	msg *waProto.Message
+	to     types.JID
+	msg    *waProto.Message
+	sendID types.MessageID
 }
 
 func TestSendReply_GoesThroughRateLimiter(t *testing.T) {
