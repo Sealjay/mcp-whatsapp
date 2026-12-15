@@ -203,8 +203,8 @@ Enable with `serve -enable-labels` or `WHATSAPP_MCP_LABELS=1`. Label tools are n
 
 | Tool | Purpose |
 |---|---|
-| `mark_read` | Mark specific message IDs as read |
-| `mark_chat_read` | Ack the most recent incoming messages in a chat to clear the unread badge |
+| `mark_read` | Mark only the specified message IDs as read |
+| `mark_chat_read` | Mark a recent batch as read (default 50); older messages may remain unread |
 | `send_reaction` | React to a message (empty emoji clears an existing reaction) |
 | `send_reply` | Text reply that quotes a prior message |
 | `edit_message` | Edit a previously-sent message |
@@ -249,8 +249,8 @@ Enable with `serve -enable-labels` or `WHATSAPP_MCP_LABELS=1`. Label tools are n
 | Tool | Purpose |
 |---|---|
 | `is_on_whatsapp` | Batch-check which phone numbers are registered on WhatsApp |
-| `get_status` | Report daemon and connection status, and which account it's paired as |
-| `pairing_status` | Report the device-pairing state as a structured `setup_state` envelope (`ready` / `awaiting_qr` + `qr_payload` or `expired` / `error`) for programmatic supervisors that surface the linking QR |
+| `get_status` | Check the connection and active account without retrieving the linking QR |
+| `pairing_status` | Report the device-pairing state as a structured `setup_state` envelope (`ready` / `awaiting_qr` + `qr_payload` or `expired` / `error`) for programmatic supervisors that surface the linking QR; keep it secret |
 
 ### Deferred
 

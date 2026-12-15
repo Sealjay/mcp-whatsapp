@@ -109,3 +109,12 @@ func TestPairingStatus_AwaitingQRExpired(t *testing.T) {
 		t.Errorf("detail = %v, want an expiry message", env["detail"])
 	}
 }
+
+func TestPairingStatus_PairedOffline(t *testing.T) {
+	env := callPairingStatus(t, NewServer(nil, fakePairCache{paired: true}, false))
+	detail, _ := env["detail"].(string)
+	if env["state"] != "error" || !strings.Contains(detail, "get_status") || env["qr_payload"] != nil {
+		t.Fatalf("paired offline: %v", env)
+	}
+	t.Logf("%v", env)
+}
