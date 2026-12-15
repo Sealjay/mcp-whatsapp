@@ -1,6 +1,8 @@
 package client
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/mcp/render"
+
 	"bytes"
 	"context"
 	"database/sql"
@@ -150,7 +152,7 @@ func TestHandleMessage_LiveEdit(t *testing.T) {
 	if err != nil || len(msgs) != 1 {
 		t.Fatalf("search for the edited text = %v, %v", msgs, err)
 	}
-	if out := s.FormatMessage(context.Background(), msgs[0], false); !strings.HasSuffix(out, ": [edited] see you at 6\n") {
+	if out := render.Message(msgs[0], false, nil); !strings.HasSuffix(out, ": [edited] see you at 6\n") {
 		t.Errorf("formatted edit = %q", out)
 	}
 	ts := msgs[0].Timestamp
@@ -214,7 +216,7 @@ func TestHandleMessage_LiveRevoke(t *testing.T) {
 	if len(msgs) != 1 || !msgs[0].Revoked || msgs[0].RevokedAt == nil || !msgs[0].RevokedAt.Equal(liveTS.Add(time.Minute)) {
 		t.Fatalf("search for the deleted text = %+v, want it marked deleted at the revoke's time", msgs)
 	}
-	if out := s.FormatMessage(ctx, msgs[0], false); !strings.Contains(out, "[deleted ") || !strings.HasSuffix(out, "] my pin is 1234\n") {
+	if out := render.Message(msgs[0], false, nil); !strings.Contains(out, "[deleted ") || !strings.HasSuffix(out, "] my pin is 1234\n") {
 		t.Errorf("formatted deleted message = %q", out)
 	}
 	if rows := countRows(t, s); rows != 2 {

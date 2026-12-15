@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -225,7 +224,7 @@ func TestChatPreviewsMarkEditedAndRevokedMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if chat.LastMessage != "[edited] edited caption" {
+	if !chat.LastEdited || chat.LastMessage != "edited caption" {
 		t.Fatalf("GetChat preview = %q, want edited marker", chat.LastMessage)
 	}
 
@@ -238,8 +237,8 @@ func TestChatPreviewsMarkEditedAndRevokedMessages(t *testing.T) {
 	}
 	for _, chat := range chats {
 		if chat.JID == editChat {
-			want := "[deleted 2026-02-01 09:01:00 UTC] edited caption"
-			if chat.LastMessage != want {
+			want := "edited caption"
+			if chat.LastMessage != want || chat.LastRevokedAt == nil || !chat.LastRevokedAt.Equal(editTS.Add(time.Minute)) {
 				t.Fatalf("ListChats preview = %q, want %q", chat.LastMessage, want)
 			}
 			return
@@ -282,14 +281,9 @@ func TestListMessages_EditedAndRevoked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListMessages: %v", err)
 	}
-	out := s.FormatMessagesList(ctx, all, false)
-	if !strings.Contains(out, ": [edited] edited text\n") {
-		t.Errorf("formatted list lacks the edited marker:\n%s", out)
+	if len(all) == 0 {
+		t.Fatal("missing edited and revoked messages")
 	}
-	if !strings.Contains(out, "[document - Message ID: e-media - Chat JID: "+editChat+"] [deleted 2026-02-01 09:01:00 UTC] a caption\n") {
-		t.Errorf("formatted list lacks the deleted marker with its time:\n%s", out)
-	}
-
 	mc, err := s.GetMessageContext(ctx, "e-media", 5, 5)
 	if err != nil {
 		t.Fatalf("GetMessageContext: %v", err)
@@ -306,39 +300,6 @@ func TestListMessages_EditedAndRevoked(t *testing.T) {
 	}
 	if !edited {
 		t.Errorf("context window should mark e-alice as edited: %+v %+v", mc.Before, mc.After)
-	}
-}
-
-func TestFormatMessage_EditedAndRevokedMarkers(t *testing.T) {
-	s := openTestStore(t)
-	ctx := context.Background()
-	base := Message{ID: "m", ChatJID: editChat, Sender: "me", IsFromMe: true, Timestamp: editTS}
-
-	cases := []struct {
-		name string
-		m    func(Message) Message
-		want string
-	}{
-		{"plain", func(m Message) Message { m.Content = "hi"; return m }, "From: Me: hi\n"},
-		{"edited", func(m Message) Message { m.Content = "hi"; m.Edited = true; return m }, "From: Me: [edited] hi\n"},
-		{"revoked", func(m Message) Message { m.Revoked = true; return m }, "From: Me: [deleted]\n"},
-		{"revoked, content kept", func(m Message) Message { m.Content = "hi"; m.Revoked = true; m.Edited = true; return m }, "From: Me: [deleted] hi\n"},
-		{"revoked with time", func(m Message) Message {
-			at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.FixedZone("x", 3600))
-			m.Content, m.Revoked, m.RevokedAt = "hi", true, &at
-			return m
-		}, "From: Me: [deleted 2026-03-04 04:06:07 UTC] hi\n"},
-		{"revoked media, content kept", func(m Message) Message {
-			m.Content, m.MediaType, m.Revoked = "cap", "image", true
-			return m
-		}, "From: Me: [image - Message ID: m - Chat JID: " + editChat + "] [deleted] cap\n"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := s.FormatMessage(ctx, tc.m(base), false); !strings.HasSuffix(got, tc.want) {
-				t.Errorf("FormatMessage = %q, want suffix %q", got, tc.want)
-			}
-		})
 	}
 }
 

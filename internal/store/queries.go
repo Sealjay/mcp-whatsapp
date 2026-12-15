@@ -88,7 +88,7 @@ func (s *Store) ListMessagesPage(ctx context.Context, params ListMessagesParams)
 		args = append(args, params.ChatJID)
 	}
 	if params.ChatJIDs != nil {
-		clause, inArgs := chatJIDsInClause("messages.chat_jid", params.ChatJIDs)
+		clause, inArgs := inClause("messages.chat_jid", params.ChatJIDs)
 		whereClauses = append(whereClauses, clause)
 		args = append(args, inArgs...)
 	}
@@ -132,7 +132,7 @@ func (s *Store) ListMessagesPage(ctx context.Context, params ListMessagesParams)
 
 	var result []Message
 	for rows.Next() {
-		m, err := s.scanListMessageRow(ctx, rows)
+		m, err := scanListMessageRow(rows)
 		if err != nil {
 			return nil, "", err
 		}
@@ -151,10 +151,8 @@ func (s *Store) ListMessagesPage(ctx context.Context, params ListMessagesParams)
 		next = encodeCursor(result[len(result)-1])
 	}
 
-	for i := range result {
-		if err := s.enrichMessageReactions(ctx, &result[i], params.ChatJIDs); err != nil {
-			return nil, "", err
-		}
+	if err := s.enrichPage(ctx, result, params.ChatJIDs); err != nil {
+		return nil, "", err
 	}
 	if !params.IncludeContext || len(result) == 0 {
 		return result, next, nil
@@ -210,9 +208,9 @@ func listChatsSQL(where string, includeLastMessage bool, sortBy string) string {
 	return b.String()
 }
 
-// chatJIDsInClause builds "<col> IN (?, …)" for jids; an empty list yields a
+// inClause builds "<col> IN (?, …)" for jids; an empty list yields a
 // clause that matches nothing.
-func chatJIDsInClause(col string, jids []string) (string, []any) {
+func inClause(col string, jids []string) (string, []any) {
 	if len(jids) == 0 {
 		return "0", nil
 	}
@@ -247,7 +245,7 @@ func (s *Store) ListChatsIn(ctx context.Context, jids []string, query string, li
 		args = append(args, "%"+query+"%", "%"+query+"%")
 	}
 	if jids != nil {
-		clause, inArgs := chatJIDsInClause("chats.jid", jids)
+		clause, inArgs := inClause("chats.jid", jids)
 		where = append(where, clause)
 		args = append(args, inArgs...)
 	}
@@ -296,7 +294,7 @@ func (s *Store) permittedForms(ctx context.Context, chat string, allowed []strin
 // latest incoming message. A reply can arrive under a different address.
 func (s *Store) fillChatState(ctx context.Context, c *Chat, preview bool, allowed []string) error {
 	forms := s.permittedForms(ctx, c.JID, allowed)
-	clause, args := chatJIDsInClause("chat_jid", forms)
+	clause, args := inClause("chat_jid", forms)
 	latest := clause + ` AND ` + visibleMessage + ` ORDER BY timestamp DESC, id DESC, chat_jid DESC LIMIT 1`
 	// The paginated projection already includes the exact-address preview.
 	if preview && len(forms) > 1 {
@@ -305,6 +303,7 @@ func (s *Store) fillChatState(ctx context.Context, c *Chat, preview bool, allowe
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		c.LastEdited, c.LastRevokedAt = last.LastEdited, last.LastRevokedAt
 		c.LastMessage, c.LastSender, c.LastIsFromMe = last.LastMessage, last.LastSender, last.LastIsFromMe
 	}
 	var id string
@@ -362,7 +361,7 @@ func (s *Store) SearchContactsIn(ctx context.Context, query string, jids []strin
 	filter := ""
 	args := []any{pattern, pattern}
 	if jids != nil {
-		clause, values := chatJIDsInClause("jid", jids)
+		clause, values := inClause("jid", jids)
 		filter = " AND " + clause
 		args = append(args, values...)
 	}
@@ -437,7 +436,7 @@ func (s *Store) GetMessageContextIn(ctx context.Context, messageID string, befor
 	filter := ""
 	args := []any{messageID}
 	if jids != nil {
-		clause, values := chatJIDsInClause("chat_jid", jids)
+		clause, values := inClause("chat_jid", jids)
 		filter = " AND " + clause
 		args = append(args, values...)
 	}
@@ -473,13 +472,15 @@ func (s *Store) GetMessageContextIn(ctx context.Context, messageID string, befor
 	row := s.db.QueryRowContext(ctx, "SELECT "+listMessageColumns+`
 		FROM messages JOIN chats ON messages.chat_jid = chats.jid
 		WHERE messages.id = ? AND messages.chat_jid = ? AND `+visibleMessage, messageID, selected)
-	target, err := s.scanListMessageRow(ctx, row)
+	target, err := scanListMessageRow(row)
 	if err != nil {
 		return nil, fmt.Errorf("get message context: %w", err)
 	}
-	if err := s.enrichMessageReactions(ctx, &target, jids); err != nil {
+	one := []Message{target}
+	if err := s.enrichPage(ctx, one, jids); err != nil {
 		return nil, err
 	}
+	target = one[0]
 	result, err := s.messageContext(ctx, target, before, after, jids)
 	if err != nil || target.QuotedMessageID == "" || target.QuotedChatJID == "" {
 		return result, err
@@ -519,16 +520,18 @@ func (s *Store) messageInChat(ctx context.Context, messageID, chatJID string, al
 		FROM messages
 		JOIN chats ON messages.chat_jid = chats.jid
 		WHERE messages.id = ? AND messages.chat_jid = ? AND `+visibleMessage, messageID, chatJID)
-	m, err := s.scanListMessageRow(ctx, row)
+	m, err := scanListMessageRow(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get message: %w", err)
 	}
-	if err := s.enrichMessageReactions(ctx, &m, allowed); err != nil {
+	one := []Message{m}
+	if err := s.enrichPage(ctx, one, allowed); err != nil {
 		return nil, err
 	}
+	m = one[0]
 	return &m, nil
 }
 
@@ -553,57 +556,6 @@ func (s *Store) quotedMessage(ctx context.Context, messageID, chatJID string, al
 // PN/LID map stands now rather than when a message was stored. A message can
 // sit under either, depending on which was known when it arrived. Groups and
 // unmapped chats have none.
-func (s *Store) chatAliases(ctx context.Context, chatJID string) []string {
-	var aliases []string
-	if resolved := s.ResolveLIDToJID(chatJID); resolved != chatJID {
-		aliases = append(aliases, resolved)
-	}
-	if alias, err := s.pollChatAlias(ctx, chatJID); err == nil && alias != chatJID && !slices.Contains(aliases, alias) {
-		aliases = append(aliases, alias)
-	}
-	return aliases
-}
-
-// GetSenderName resolves a sender JID to a display name, preferring the
-// synced address book (whatsmeow_contacts) over the chats table — 1:1 chat
-// names are often just the bare phone number. Falls back to the input value
-// if no name is found.
-func (s *Store) GetSenderName(ctx context.Context, senderJID string) string {
-	if name := s.ContactName(senderJID); name != "" {
-		return name
-	}
-	if name := s.chatNameByJID(ctx, senderJID); name != "" {
-		return name
-	}
-
-	phonePart := strings.Split(jidUser(senderJID), ":")[0]
-
-	// Prefer an exact direct-chat match on phone + @s.whatsapp.net before
-	// falling back to a LIKE — the LIKE can cross-match unrelated rows.
-	if name := s.chatNameByJID(ctx, phonePart+"@s.whatsapp.net"); name != "" {
-		return name
-	}
-
-	var name2 sql.NullString
-	err := s.db.QueryRowContext(ctx,
-		"SELECT name FROM chats WHERE jid LIKE ? LIMIT 1", "%"+phonePart+"%").Scan(&name2)
-	if err == nil && name2.Valid && name2.String != "" {
-		return name2.String
-	}
-	return senderJID
-}
-
-// chatNameByJID looks up chats.name for an exact jid match. Returns "" if
-// not found or the stored name is empty.
-func (s *Store) chatNameByJID(ctx context.Context, jid string) string {
-	var name sql.NullString
-	if err := s.db.QueryRowContext(ctx,
-		"SELECT name FROM chats WHERE jid = ? LIMIT 1", jid).Scan(&name); err == nil {
-		return name.String
-	}
-	return ""
-}
-
 // queryContextWindow fetches `limit` messages in chat either strictly before
 // (ascending=false) or strictly after (ascending=true) the anchor timestamp.
 func (s *Store) queryContextWindow(ctx context.Context, chatJID string, anchor time.Time, limit int, ascending bool, allowed []string) ([]Message, error) {
@@ -629,7 +581,7 @@ func (s *Store) queryContextWindow(ctx context.Context, chatJID string, anchor t
 
 	var out []Message
 	for rows.Next() {
-		m, err := s.scanListMessageRow(ctx, rows)
+		m, err := scanListMessageRow(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -639,17 +591,15 @@ func (s *Store) queryContextWindow(ctx context.Context, chatJID string, anchor t
 		return nil, err
 	}
 	rows.Close()
-	for i := range out {
-		if err := s.enrichMessageReactions(ctx, &out[i], allowed); err != nil {
-			return nil, err
-		}
+	if err := s.enrichPage(ctx, out, allowed); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
 
 // scanListMessageRow scans the projection used by list_messages,
 // get_message_context and the context window queries.
-func (s *Store) scanListMessageRow(ctx context.Context, row interface {
+func scanListMessageRow(row interface {
 	Scan(dest ...any) error
 }) (Message, error) {
 	var (
@@ -694,34 +644,8 @@ func (s *Store) scanListMessageRow(ctx context.Context, row interface {
 	}
 	setRevoked(&m, revokedAt)
 	m.IsGroup = strings.HasSuffix(m.ChatJID, "@g.us")
-	m.SenderPhone = s.resolveSenderPhone(m.Sender)
-	var err error
-	m.ReadState, err = s.readState(ctx, m, readEvidence)
-	return m, err
-}
-
-func (s *Store) enrichMessageReactions(ctx context.Context, m *Message, allowed []string) error {
-	if m.Revoked {
-		return nil
-	}
-	var err error
-	m.Reactions, _, err = s.reactionSummary(ctx, s.permittedForms(ctx, m.ChatJID, allowed), m.ID)
-	return err
-}
-
-// resolveSenderPhone returns a full phone (bare user part) for a message
-// sender. The stored sender may be a LID user part (group participants, and
-// DMs whose LID mapping was unknown when the message arrived), so try the
-// LID map; a phone-number sender simply misses and is returned unchanged.
-func (s *Store) resolveSenderPhone(sender string) string {
-	if sender == "" || sender == "me" {
-		return sender
-	}
-	resolved := s.ResolveLIDToJID(sender + "@lid")
-	if u := jidUser(resolved); u != "" {
-		return u
-	}
-	return sender
+	m.readEvidence = readEvidence
+	return m, nil
 }
 
 // chatSelectSQL returns the shared 8-column chat projection (jid, name,
@@ -799,7 +723,7 @@ func scanChatRow(row interface {
 		at := lastRevoked.Time.UTC()
 		revokedAt = &at
 	}
-	c.LastMessage = formatMessageContent(lastMessage.String, lastEdited, lastRevoked.Valid, revokedAt)
+	c.LastMessage, c.LastEdited, c.LastRevokedAt = lastMessage.String, lastEdited, revokedAt
 	if lastTime.Valid {
 		c.LastMessageTime = lastTime.Time
 	}

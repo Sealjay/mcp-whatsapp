@@ -1,7 +1,8 @@
-package store
+// Package render formats cache records for MCP without consulting a database.
+package render
 
 import (
-	"context"
+	"github.com/sealjay/mcp-whatsapp/internal/store"
 	"strconv"
 	"strings"
 	"time"
@@ -9,11 +10,7 @@ import (
 
 // FormatMessage renders a single message in the legacy textual format expected
 // by downstream Claude clients.
-func (s *Store) FormatMessage(ctx context.Context, m Message, showChatInfo bool) string {
-	return s.formatMessage(ctx, m, showChatInfo, true)
-}
-
-func (s *Store) formatMessage(ctx context.Context, m Message, showChatInfo, resolveNames bool) string {
+func Message(m store.Message, showChatInfo bool, names map[string]string) string {
 	var b strings.Builder
 
 	b.WriteString("[")
@@ -45,15 +42,15 @@ func (s *Store) formatMessage(ctx context.Context, m Message, showChatInfo, reso
 	senderName := m.Sender
 	if m.IsFromMe {
 		senderName = "Me"
-	} else if resolveNames {
-		senderName = s.GetSenderName(ctx, m.Sender)
+	} else if name := names[m.Sender]; name != "" {
+		senderName = name
 	}
 
 	b.WriteString("From: ")
 	b.WriteString(senderName)
 	b.WriteString(": ")
 	b.WriteString(contentPrefix)
-	b.WriteString(formatMessageContent(m.Content, m.Edited, m.Revoked, m.RevokedAt))
+	b.WriteString(contentText(m.Content, m.Edited, m.Revoked, m.RevokedAt))
 	if m.QuotedMessageID != "" {
 		b.WriteString(" ")
 		b.WriteString(formatQuote(m))
@@ -67,7 +64,7 @@ func (s *Store) formatMessage(ctx context.Context, m Message, showChatInfo, reso
 	return b.String()
 }
 
-func formatReactions(reactions []ReactionSummary) string {
+func formatReactions(reactions []store.ReactionSummary) string {
 	var b strings.Builder
 	b.WriteString("[reactions: ")
 	for i, reaction := range reactions {
@@ -94,7 +91,7 @@ const maxQuoteAnnotationRunes = 100
 // another sender, so it is collapsed to a single line, shortened and written
 // as an escaped Go string literal: it cannot start a new line or close the
 // annotation early. The quoted chat is named only when it is not this one.
-func formatQuote(m Message) string {
+func formatQuote(m store.Message) string {
 	var b strings.Builder
 	b.WriteString("[reply to ID: ")
 	b.WriteString(m.QuotedMessageID)
@@ -113,7 +110,7 @@ func formatQuote(m Message) string {
 	return b.String()
 }
 
-func formatMessageContent(content string, edited, revoked bool, revokedAt *time.Time) string {
+func contentText(content string, edited, revoked bool, revokedAt *time.Time) string {
 	switch {
 	case revoked:
 		marker := "[deleted]"
@@ -130,23 +127,18 @@ func formatMessageContent(content string, edited, revoked bool, revokedAt *time.
 
 // FormatMessagesList renders a slice of messages. Returns the literal string
 // "No messages to display." when the slice is empty.
-func (s *Store) FormatMessagesList(ctx context.Context, msgs []Message, showChatInfo bool) string {
-	return s.formatMessagesList(ctx, msgs, showChatInfo, true)
-}
-
-// FormatScopedMessagesList uses only participant identifiers already present
-// in the messages, avoiding lookups in contacts and other chats.
-func (s *Store) FormatScopedMessagesList(ctx context.Context, msgs []Message, showChatInfo bool) string {
-	return s.formatMessagesList(ctx, msgs, showChatInfo, false)
-}
-
-func (s *Store) formatMessagesList(ctx context.Context, msgs []Message, showChatInfo, resolveNames bool) string {
+func Messages(msgs []store.Message, showChatInfo bool, names map[string]string) string {
 	if len(msgs) == 0 {
 		return "No messages to display."
 	}
 	var b strings.Builder
 	for _, m := range msgs {
-		b.WriteString(s.formatMessage(ctx, m, showChatInfo, resolveNames))
+		b.WriteString(Message(m, showChatInfo, names))
 	}
 	return b.String()
+}
+
+// Preview applies the same edit/revoke markers to a chat preview as to a message.
+func Preview(c *store.Chat) {
+	c.LastMessage = contentText(c.LastMessage, c.LastEdited, c.LastRevokedAt != nil, c.LastRevokedAt)
 }

@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/mcp/render"
+
 	"context"
 	"fmt"
 	"slices"
@@ -165,14 +167,15 @@ func (s *Server) registerListMessages() {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		format := s.client.Store().FormatMessagesList
+		var names map[string]string
 		if s.allow != nil {
 			for i := range msgs {
 				s.hideOutsideQuote(ctx, &msgs[i])
 			}
-			format = s.client.Store().FormatScopedMessagesList
+		} else {
+			names = s.client.Store().SenderNames(ctx, msgs)
 		}
-		out := format(ctx, msgs, true)
+		out := render.Messages(msgs, true, names)
 		if next != "" {
 			out += "next_cursor: " + next + "\n"
 		}
@@ -229,6 +232,9 @@ func (s *Server) registerListChats() {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
+		for i := range chats {
+			render.Preview(&chats[i])
+		}
 		return resultJSON(chats)
 	}))
 }
@@ -268,6 +274,7 @@ func (s *Server) registerGetChat() {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			if chat != nil {
+				render.Preview(chat)
 				return resultJSON(chat)
 			}
 		}
