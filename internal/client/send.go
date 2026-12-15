@@ -102,6 +102,10 @@ func (c *Client) sendPrepared(ctx context.Context, wa *whatsmeow.Client, recipie
 	}
 	applyDisappearingTimer(msg, timer)
 
+	return c.sendPayload(ctx, wa, recipient, opts, transfer, msg)
+}
+
+func (c *Client) sendPayload(ctx context.Context, wa *whatsmeow.Client, recipient types.JID, opts SendMediaOptions, transfer bool, msg *waProto.Message) SendResult {
 	if transfer && (!c.validTransferSession(wa) || ctx.Err() != nil) {
 		return SendResult{Message: "WhatsApp session or upload no longer available"}
 	}
@@ -170,15 +174,23 @@ func (c *Client) disappearingTimer(ctx context.Context, wa *whatsmeow.Client, ch
 	if chat.Server != types.GroupServer {
 		return 0, nil
 	}
+	gi, err := c.groupSendInfo(ctx, wa, chat)
+	if err != nil {
+		return 0, err
+	}
+	return gi.DisappearingTimer, nil
+}
+
+func (c *Client) groupSendInfo(ctx context.Context, wa *whatsmeow.Client, chat types.JID) (*types.GroupInfo, error) {
 	lookup := c.groupInfo
 	if lookup == nil {
 		lookup = wa.GetGroupInfo
 	}
 	gi, err := lookup(ctx, chat)
 	if err != nil || gi == nil || (gi.IsEphemeral && gi.DisappearingTimer == 0) || (!gi.IsEphemeral && gi.DisappearingTimer != 0) {
-		return 0, fmt.Errorf("unable to verify group disappearing-message settings; message not sent")
+		return nil, fmt.Errorf("unable to verify group disappearing-message settings; message not sent")
 	}
-	return gi.DisappearingTimer, nil
+	return gi, nil
 }
 
 func applyDisappearingTimer(msg *waProto.Message, seconds uint32) {
