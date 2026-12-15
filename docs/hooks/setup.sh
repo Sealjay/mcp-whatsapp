@@ -1,8 +1,7 @@
 #!/bin/bash
 # whatsapp-mcp SessionStart hook for Claude Code.
 #
-# Place a copy in your project's .claude/hooks/setup.sh. On Claude Code
-# session start, this ensures the whatsapp-mcp daemon is listening on
+# Register a configured copy as a SessionStart hook. It starts the daemon on
 # 127.0.0.1:8765 (or $WHATSAPP_MCP_ADDR) and opens the pairing page in
 # your default browser if no valid session exists yet.
 

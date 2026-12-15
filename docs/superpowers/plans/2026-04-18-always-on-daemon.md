@@ -1976,8 +1976,7 @@ Create `docs/hooks/setup.sh`:
 #!/bin/bash
 # whatsapp-mcp SessionStart hook for Claude Code.
 #
-# Place a copy in your project's .claude/hooks/setup.sh. On Claude Code
-# session start, this ensures the whatsapp-mcp daemon is listening on
+# Register a configured copy as a SessionStart hook. It starts the daemon on
 # 127.0.0.1:8765 (or $WHATSAPP_MCP_ADDR) and opens the pairing page in
 # your default browser if no valid session exists yet.
 
@@ -2027,7 +2026,7 @@ Create `docs/hooks/cleanup.sh.example`:
 #!/bin/bash
 # whatsapp-mcp SessionEnd hook (OPTIONAL).
 #
-# Copy this file to .claude/hooks/cleanup.sh (drop the .example) if you want
+# Register a copy as a SessionEnd hook only if you want
 # the daemon to die when you close Claude Code. If you run the daemon under
 # launchd/systemd or want it to persist across Claude Code sessions, DO NOT
 # install this.
@@ -2071,7 +2070,7 @@ Open `README.md`. Find the "### Connect your MCP client" subsection (around line
 ```
 
 ```jsonc
-// Claude Code — .claude/mcp.json (project) or ~/.claude/mcp.json (user)
+// Claude Code — project-scoped MCP configuration
 {
   "mcpServers": {
     "whatsapp": { "type": "http", "url": "http://127.0.0.1:8765/mcp" }
@@ -2104,7 +2103,7 @@ The daemon is designed to run independently of any MCP client. Three supported l
 
 **Linux — systemd user unit.** Template at `docs/systemd/whatsapp-mcp.service`. Copy to `~/.config/systemd/user/`, replace placeholders, `systemctl --user enable --now whatsapp-mcp`.
 
-**Claude Code SessionStart hook.** For project-scoped lifetimes, drop `docs/hooks/setup.sh` into your project's `.claude/hooks/` and configure `settings.json` to invoke it. The hook is idempotent — safe to run alongside launchd/systemd.
+**Claude Code SessionStart hook.** For project-scoped lifetimes, configure your client to invoke a customised copy of `docs/hooks/setup.sh` at session start. The hook is idempotent — safe to run alongside launchd/systemd.
 
 **Manual.** `./bin/whatsapp-mcp serve -addr 127.0.0.1:8765` in any terminal. Ctrl-C to stop.
 

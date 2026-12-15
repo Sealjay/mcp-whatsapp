@@ -1,6 +1,5 @@
-.PHONY: build test test-race test-cover lint vet fmt clean login serve bridge smoke e2e upgrade-check
+.PHONY: build test test-race test-cover lint vet fmt clean login serve smoke e2e parity check upgrade-check
 
-# fmt uses process substitution; force bash so `make lint` works under a POSIX /bin/sh
 SHELL := /bin/bash
 
 BIN := ./bin/whatsapp-mcp
@@ -21,27 +20,24 @@ test-race:
 
 test-cover:
 	$(GO) test -race -coverprofile=cover.out $(PKGS)
-	$(GO) tool cover -func=cover.out | tail -1
+	@set -o pipefail; $(GO) tool cover -func=cover.out | tail -1
 
 vet:
 	$(GO) vet $(PKGS)
 
 fmt:
-	@diff -u <(echo -n) <(gofmt -d .) || (echo "gofmt differences found"; exit 1)
+	@files=$$(gofmt -l .) || exit 1; if [[ -n "$$files" ]]; then gofmt -d .; exit 1; fi
 
 lint: vet fmt
 
 e2e: build
-	$(GO) test -tags=e2e ./e2e/...
+	$(GO) test -count=1 -tags=e2e ./e2e/...
 
 login: build
 	$(BIN) login
 
 serve: build
 	$(BIN) serve
-
-bridge: build
-	$(BIN) bridge
 
 smoke: build
 	@set -eu; store=$$(mktemp -d "$${TMPDIR:-/tmp}/whatsapp-mcp-smoke.XXXXXX"); \
@@ -50,6 +46,11 @@ smoke: build
 
 clean:
 	rm -rf bin cover.out
+
+parity:
+	bash scripts/mdtest-parity.sh
+
+check: lint test-cover e2e smoke parity
 
 upgrade-check:
 	$(GO) get go.mau.fi/whatsmeow@main

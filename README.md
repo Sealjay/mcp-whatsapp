@@ -82,13 +82,13 @@ WhatsApp sends history to a linked device while it pairs, and by default the pho
 
 `serve` serves MCP at `http://127.0.0.1:8765/mcp` (use your configured host and port if you set `WHATSAPP_MCP_ADDR`). It is stateless (no `Mcp-Session-Id`) and speaks MCP 2026-07-28 as well as older revisions. The daemon outlives client restarts, and multiple clients can share it.
 
-**Claude Code** ([docs](https://code.claude.com/docs/en/mcp)):
+**Claude Code**:
 
 ```bash
 claude mcp add --transport http --scope project whatsapp http://127.0.0.1:8765/mcp
 ```
 
-Project scope writes `.mcp.json` in the project; local and user scopes are stored in `~/.claude.json`.
+Project scope writes `.mcp.json` in the project. Choose user scope instead if the connection should be available across projects.
 
 **Cursor** ([docs](https://cursor.com/docs/mcp)): add this to `.cursor/mcp.json` in a project or `~/.cursor/mcp.json` globally.
 
@@ -424,7 +424,7 @@ Run `whatsapp-mcp healthcheck` to probe readiness without curl. It uses `WHATSAP
 |---|---|
 | macOS launchd | Copy `docs/launchd/com.sealjay.whatsapp-mcp.plist` to `~/Library/LaunchAgents/`, replace `{{PATH_TO_REPO}}`, `{{STORE_DIR}}` and `{{HOME}}`, create the log directory (`mkdir -p ~/Library/Logs/whatsapp-mcp`), then `launchctl load` |
 | Linux systemd | Copy `docs/systemd/whatsapp-mcp.service` to `~/.config/systemd/user/`, fill `{{PATH_TO_REPO}}` and `{{STORE_DIR}}`, run `systemctl --user daemon-reload`, then `systemctl --user enable --now whatsapp-mcp` |
-| Claude Code hook | Put `docs/hooks/setup.sh` in `.claude/hooks/` and call it from `settings.json` (idempotent) |
+| Claude Code hook | Copy `docs/hooks/setup.sh` to a location of your choice, set the binary and store paths, and register the script as a `SessionStart` hook in your client settings. Leave the shared daemon running when the editor closes. |
 | Manual | `./bin/whatsapp-mcp serve` |
 
 **Docker (local access).** The image (`debian:bookworm-slim` plus ffmpeg, a few hundred MB) runs `-store /home/app/store`; persist that volume. This example publishes the host port on loopback only; do not expose it directly on a public interface. For remote clients, use an HTTPS reverse proxy and keep the daemon on loopback HTTP. Pair with a one-off `login` container first, because `login` and a running `serve` cannot share the store lock:
@@ -491,45 +491,11 @@ For Claude Desktop integration issues, see the [MCP troubleshooting guide](https
 
 ## Architecture
 
-```
-cmd/whatsapp-mcp/       login / serve / smoke / healthcheck subcommands
-internal/client/        whatsmeow client wrapper (send, download, events, history, features)
-internal/daemon/        HTTP server, pairing state machine, /pair endpoints
-internal/mcp/           mark3labs/mcp-go v1 server + tool registrations
-internal/media/         ogg parsing, waveform synthesis, ffmpeg shell-out
-internal/security/      path allowlisting, filename sanitisation, log redaction
-internal/store/         SQLite cache, LID resolution, query layer
-```
-
-Data lives under `./store/` (`-store DIR`): `messages.db` (message cache), `whatsapp.db` (whatsmeow session) and `.lock`. Query tools read SQLite; send and action tools call whatsmeow; incoming events are written to SQLite by a goroutine in the same process.
+The daemon owns the WhatsApp session and caches events in `messages.db`. The optional transfer adapter runs separately: it calls the daemon’s private loopback backend, not WhatsApp or SQLite directly. See the [package and feature map](AGENTS.md#structure) for implementation details.
 
 ## Development
 
-```bash
-make lint          # go vet and verify gofmt
-make test          # unit tests
-make test-race     # with -race
-make e2e           # build and run JSON-RPC end-to-end tests over HTTP
-make smoke         # boot-test the server without connecting to WhatsApp
-```
-
-Unit tests use local fixtures and do not require a WhatsApp account. `make e2e` builds with the `e2e` test tag.
-
-### Upgrading whatsmeow
-
-Weekly CI runs an upstream upgrade probe. To do it manually:
-
-```bash
-make upgrade-check
-```
-
-This bumps `go.mau.fi/whatsmeow@main`, re-tidies, builds, and tests. If green, commit the `go.mod` / `go.sum` changes.
-
-`scripts/mdtest-parity.sh` in CI fails the build early if upstream removes or renames any whatsmeow method we call. It is the canary for API drift.
-
-## Contributing
-
-Contributions welcome via pull request. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Run `make check` for the review suite. See [CONTRIBUTING.md](CONTRIBUTING.md#build-and-test) for individual checks, fixture guidance and intentional whatsmeow upgrades.
 
 ## Acknowledgements
 

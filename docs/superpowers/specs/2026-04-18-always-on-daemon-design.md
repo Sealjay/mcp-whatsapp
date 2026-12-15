@@ -113,7 +113,7 @@ start ┤                                PAIRED ◄─── re-pair success ─
 // Claude Desktop — ~/Library/Application Support/Claude/claude_desktop_config.json
 { "mcpServers": { "whatsapp": { "url": "http://127.0.0.1:8765/mcp" } } }
 
-// Claude Code — .claude/mcp.json or ~/.claude/mcp.json
+// Claude Code — project-scoped MCP configuration
 { "mcpServers": { "whatsapp": { "type": "http", "url": "http://127.0.0.1:8765/mcp" } } }
 
 // Cursor — ~/.cursor/mcp.json

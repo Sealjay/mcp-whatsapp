@@ -32,14 +32,7 @@ The binary is `bin/whatsapp-mcp`. Data lives under `./store/` (override with `-s
 
 ## Testing
 
-```bash
-make test          # unit tests
-make test-race     # with -race
-make e2e           # spawn the binary and speak JSON-RPC over HTTP (both MCP eras; fails if a session ID is minted)
-make smoke         # boot-test without connecting to WhatsApp
-make vet           # go vet
-make lint          # go vet and verify gofmt
-```
+Run `make check` before requesting review of a cross-package refactor. For individual targets and what to verify when changing tools or storage, see [Build and test](CONTRIBUTING.md#build-and-test).
 
 Fixtures: `internal/store/testdata/seed.sql` seeds three chats and about twelve messages with direct/group, media, `is_from_me`, and LID-originated variants. Store tests use `openTestStore(t)` in `internal/store/testutil_test.go`. Keep tests isolated from a live WhatsApp account.
 
@@ -51,7 +44,7 @@ Check for an upstream update roughly every 30 days:
 make upgrade-check
 ```
 
-`.github/workflows/ci.yml` runs this weekly. Its `mdtest parity grep` step fails if a method called on `*whatsmeow.Client` disappears upstream. The pinned version is in `go.mod` (`go.mau.fi/whatsmeow`).
+`.github/workflows/ci.yml` runs this weekly. The `make parity` check in the test job fails if the pinned module loses a tracked whatsmeow API. The pinned version is in `go.mod` (`go.mau.fi/whatsmeow`).
 
 ## Feature implementation map
 
@@ -98,7 +91,7 @@ Keep `glama.json` valid against `https://glama.ai/mcp/schemas/server.json` and l
 
 ## Git and pull requests
 
-- This repository has no `dev` branch. Start changes from `main` on a feature branch named `feat/<slug>` or `fix-<issue>`, using a worktree under `.claude/worktrees/`.
+- This repository has no `dev` branch. Start changes from `main` on a feature branch named `feat/<slug>` or `fix-<issue>`, using a separate Git worktree.
 - Open pull requests against `main`. Squash-merge after the required checks pass, then pull, push, and remove the merged branch and worktree. Do not create a `dev` branch.
 - Keep each pull request focused. Use conventional commit messages, consistent with the repository history.
 - Run the repository's relevant checks before asking to merge. `make lint` includes `go vet` and formatting; run `make test` for unit tests. Use `make test-race`, `make e2e`, or `make smoke` when the change affects those paths.
