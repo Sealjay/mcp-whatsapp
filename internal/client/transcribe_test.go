@@ -45,7 +45,7 @@ func transcribeFixture(t *testing.T, mediaType string, audio ...[]byte) (*Client
 		t.Fatal(err)
 	}
 	c := newClientWithStore(t, s)
-	c.downloadMedia = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) { return payload, nil }
+	stub(c).downloadMedia = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) { return payload, nil }
 	c.transcribeCfg = transcribe.Config{URL: "http://127.0.0.1:1", Model: "small", MaxSeconds: 600}
 	calls := 0
 	c.transcribeFn = func(_ context.Context, _ transcribe.Config, path, lang string) (transcribe.Result, error) {

@@ -123,7 +123,7 @@ func (p *productionDriver) StartPairing(ctx context.Context, onQR func(string), 
 					current := p.activePairing == attempt
 					if current {
 						p.activePairing = nil
-						if candidate, ok := session.(*client.Client); ok {
+						if candidate, ok := session.(*client.PairingSession); ok {
 							p.pairingError = candidate.PairOwnershipError()
 						}
 					}
@@ -183,7 +183,7 @@ func (p *productionDriver) adoptPairingAttempt(ctx context.Context, attempt *pai
 	var err error
 	if p.acceptPairing != nil {
 		err = p.acceptPairing(ctx, attempt.session)
-	} else if candidate, ok := attempt.session.(*client.Client); ok {
+	} else if candidate, ok := attempt.session.(*client.PairingSession); ok {
 		err = p.c.AcceptPairing(ctx, candidate)
 	}
 	p.activePairing = nil

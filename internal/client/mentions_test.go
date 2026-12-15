@@ -28,7 +28,7 @@ func TestSendWithMentionsPayload(t *testing.T) {
 		t.Run(string(tc.mode), func(t *testing.T) {
 			c, sent := newOfflinePairedClient(t, nil)
 			lookups := 0
-			c.groupInfo = func(_ context.Context, jid types.JID) (*types.GroupInfo, error) {
+			stub(c).groupInfo = func(_ context.Context, jid types.JID) (*types.GroupInfo, error) {
 				lookups++
 				if jid != chat {
 					t.Fatalf("looked up %v, want %v", jid, chat)
@@ -96,7 +96,7 @@ func TestSendWithMentionsRefusesInvalidRequestsBeforeRateLimit(t *testing.T) {
 		{"wrong token mode", chat, "@" + phone.User, []string{phone.String()}, &valid, "standalone"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
+			stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
 				if tc.group == nil {
 					t.Fatal("looked up group for invalid input")
 				}
@@ -108,7 +108,7 @@ func TestSendWithMentionsRefusesInvalidRequestsBeforeRateLimit(t *testing.T) {
 			}
 		})
 	}
-	c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) { return &valid, nil }
+	stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) { return &valid, nil }
 	if got := c.SendWithMentions(ctx, chat, token, []string{lid.String()}, false); !got.Success || len(*sent) != 1 {
 		t.Fatalf("valid send after refusals: %+v, sends=%d", got, len(*sent))
 	}

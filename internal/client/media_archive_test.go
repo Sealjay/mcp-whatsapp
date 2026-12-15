@@ -71,7 +71,7 @@ func TestMediaArchiveLiveAndHistoryPrivacy(t *testing.T) {
 	c, s := newEditTestClient(t)
 	c.log = waLog.Noop
 	var downloads atomic.Int64
-	c.downloadMedia = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
+	stub(c).downloadMedia = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
 		downloads.Add(1)
 		return archivePayload, nil
 	}
@@ -141,7 +141,7 @@ func TestMediaArchiveLiveAndHistoryPrivacy(t *testing.T) {
 func TestMediaArchiveHistoryClearAndUnverifiableGroupRevoke(t *testing.T) {
 	c, s := newEditTestClient(t)
 	c.archive = &mediaArchive{cfg: archiveConfig(t, "document", DefaultArchiveFileLimit, DefaultArchiveBudget)}
-	c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
+	stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
 		return nil, errors.New("group metadata unavailable")
 	}
 	chat, alice, bob := groupJID.String(), aliceJID.String(), bobJID.String()
@@ -195,7 +195,7 @@ func TestMediaArchiveQuotaAndRestart(t *testing.T) {
 	if err := os.Mkdir(archiveStageDir(dir), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	c.downloadMedia = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
+	stub(c).downloadMedia = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
 		return archivePayload, nil
 	}
 
@@ -294,7 +294,7 @@ func TestMediaArchivePublicationWithConcurrentWriter(t *testing.T) {
 	// Publication must wait for it without repeating the fetch.
 	committed := make(chan error, 1)
 	fetches := 0
-	c.downloadMedia = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
+	stub(c).downloadMedia = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
 		fetches++
 		if fetches > 1 {
 			t.Fatal("repeated download")
@@ -331,7 +331,7 @@ func TestMediaArchiveReplacedDestinationOnlyChargedOnce(t *testing.T) {
 	if err := os.Mkdir(archiveStageDir(s.Dir()), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	c.downloadMedia = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
+	stub(c).downloadMedia = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
 		return archivePayload, nil
 	}
 	const id = "replaced"
@@ -364,7 +364,7 @@ func TestMediaArchiveDoesNotPublishAfterDeletionDuringFetch(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			started, release := make(chan struct{}), make(chan struct{})
-			c.downloadMedia = func(ctx context.Context, _ whatsmeow.DownloadableMessage) ([]byte, error) {
+			stub(c).downloadMedia = func(ctx context.Context, _ whatsmeow.DownloadableMessage) ([]byte, error) {
 				close(started)
 				select {
 				case <-release:
@@ -449,7 +449,7 @@ func TestMediaArchiveTransientFailureRetriesOnceAfterFiveMinutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	fetches := 0
-	c.downloadMedia = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
+	stub(c).downloadMedia = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
 		fetches++
 		return nil, io.ErrUnexpectedEOF
 	}

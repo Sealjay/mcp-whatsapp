@@ -277,11 +277,11 @@ func TestTimedGroupEvent(t *testing.T) {
 	send := func() SendResult {
 		return c.CreateEvent(t.Context(), groupJID.String(), store.CalendarEvent{Name: "Fixture", StartTime: &start})
 	}
-	c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) { return nil, nil }
+	stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) { return nil, nil }
 	if got := send(); got.Success || len(*sent) != 0 {
 		t.Fatalf("unverified timer: %+v", got)
 	}
-	c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
+	stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
 		return &types.GroupInfo{GroupEphemeral: types.GroupEphemeral{IsEphemeral: true, DisappearingTimer: 86400}}, nil
 	}
 	if got := send(); !got.Success || len(*sent) != 1 || (*sent)[0].msg.GetEventMessage().GetContextInfo().GetExpiration() != 86400 {

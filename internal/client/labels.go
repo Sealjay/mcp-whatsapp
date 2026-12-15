@@ -45,21 +45,15 @@ func (c *Client) ResyncLabels(ctx context.Context) error {
 	if !c.labelsEnabled {
 		return errors.New("label support is disabled")
 	}
-	connected := c.isConnected
-	if connected == nil {
-		connected = c.waClient().IsConnected
-	}
-	if !connected() {
+	api := c.api()
+	if !api.IsConnected() {
 		return errors.New("not connected to WhatsApp")
 	}
 
 	var errs []string
 	var deferred []string
 	for _, name := range []appstate.WAPatchName{appstate.WAPatchRegular, appstate.WAPatchRegularHigh, appstate.WAPatchRegularLow} {
-		fetch := c.fetchAppState
-		if fetch == nil {
-			fetch = c.waClient().FetchAppState
-		}
+		fetch := api.FetchAppState
 		if err := fetch(ctx, name, true, false); err != nil {
 			if errors.Is(err, whatsmeow.ErrAppStateRateLimited) {
 				deferred = append(deferred, fmt.Sprintf("%s: deferred by WhatsApp until the server backoff expires", name))

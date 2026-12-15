@@ -40,8 +40,8 @@ func TestResyncLabels_DefersWhatsAppAppStateRateLimit(t *testing.T) {
 
 	c := newClientWithStore(t, s)
 	c.labelsEnabled = true
-	c.isConnected = func() bool { return true }
-	c.fetchAppState = func(context.Context, appstate.WAPatchName, bool, bool) error {
+	stub(c).isConnected = func() bool { return true }
+	stub(c).fetchAppState = func(context.Context, appstate.WAPatchName, bool, bool) error {
 		return fmt.Errorf("wrapped: %w", whatsmeow.ErrAppStateRateLimited)
 	}
 

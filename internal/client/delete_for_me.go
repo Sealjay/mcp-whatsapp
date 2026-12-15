@@ -50,10 +50,6 @@ type DeleteResult struct {
 	Message    string `json:"message"`
 }
 
-// deleteForMeGroupInfoTimeout bounds the live group-info lookup that names
-// the sender of another member's group message.
-const deleteForMeGroupInfoTimeout = 15 * time.Second
-
 // dispatchError wraps a failure returned by the call that sends a request to
 // WhatsApp. Such a call can fail before or after the request left this device
 // (for example while waiting for the server's answer), so its outcome is
@@ -117,11 +113,8 @@ func (c *Client) deleteForEveryone(ctx context.Context, r DeleteResult, senderJI
 
 func (c *Client) deleteForMe(ctx context.Context, r DeleteResult) DeleteResult {
 	wa := c.waClient()
-	connected := c.isConnected
-	if connected == nil && wa != nil {
-		connected = wa.IsConnected
-	}
-	if connected == nil || !connected() {
+	api := c.apiFor(wa)
+	if !api.IsConnected() {
 		return refused(r, "not connected to WhatsApp")
 	}
 	chat, err := parseRecipient(r.ChatJID)
@@ -134,35 +127,17 @@ func (c *Client) deleteForMe(ctx context.Context, r DeleteResult) DeleteResult {
 	default:
 		return refused(r, fmt.Sprintf("chat_jid: %s is not a direct or group chat", chat.Server))
 	}
-	send := c.sendAppState
-	useSDK := send == nil
-	if useSDK {
-		if wa == nil || wa.Store == nil || wa.Store.AppStateKeys == nil {
-			return refused(r, "app-state updates are unavailable")
-		}
-		// The pinned SendAppState cannot dispatch until the primary phone
-		// has shared an app-state key. Check the same store before entering
-		// the send call so an unsynced link is reported as a refusal.
-		keyID, err := wa.Store.AppStateKeys.GetLatestAppStateSyncKeyID(ctx)
-		if err != nil {
-			return refused(r, "could not check app-state key readiness")
-		}
-		if len(keyID) == 0 {
-			return refused(r, "app-state keys have not synced yet; keep the primary phone online and wait for sync")
-		}
-		if !wa.IsLoggedIn() {
-			return refused(r, "the WhatsApp session is not authenticated")
-		}
-		send = wa.SendAppState
+	if err := api.appStateReady(ctx); err != nil {
+		return refused(r, err.Error())
 	}
 	patch, cachedChat, err := c.deleteForMePatchFromCache(ctx, wa, chat, r.MessageID)
 	if err != nil {
 		return refused(r, err.Error())
 	}
-	if wa != c.waClient() || (useSDK && !wa.IsLoggedIn()) {
+	if wa != c.waClient() || !api.IsLoggedIn() {
 		return refused(r, "the WhatsApp session changed while preparing the deletion")
 	}
-	if err := send(ctx, patch); err != nil {
+	if err := api.SendAppState(ctx, patch); err != nil {
 		return outcomeUnknown(r, err, " The tool did not record a local deletion from this response.")
 	}
 
@@ -271,33 +246,13 @@ func (c *Client) deleteForMeSender(ctx context.Context, wa *whatsmeow.Client, gr
 		}
 	}
 
-	lookup := c.groupInfo
-	if lookup == nil && wa != nil {
-		lookup = wa.GetGroupInfo
-	}
-	if lookup == nil {
-		return "", errors.New("group info is unavailable")
-	}
-	lookupCtx, cancel := context.WithTimeout(ctx, deleteForMeGroupInfoTimeout)
-	defer cancel()
-	info, err := lookup(lookupCtx, group)
+	info, err := groupIdentityInfo(ctx, c.apiFor(wa), group)
 	if err != nil {
-		return "", fmt.Errorf("cannot read the group's addressing mode: %w", err)
+		return "", err
 	}
-	if info == nil || (info.AddressingMode != types.AddressingModePN && info.AddressingMode != types.AddressingModeLID) {
-		return "", errors.New("the group's addressing mode is unknown")
-	}
-
-	var member *types.GroupParticipant
-	for _, candidate := range candidates {
-		p := findParticipant(info, candidate)
-		if p == nil {
-			continue
-		}
-		if member != nil && p != member {
-			return "", errors.New("the cached sender matches two participants")
-		}
-		member = p
+	member, err := uniqueParticipant(info, candidates...)
+	if err != nil {
+		return "", err
 	}
 	var addresses []types.JID
 	if member != nil {

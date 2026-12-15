@@ -564,7 +564,7 @@ func TestPreviewRedirectPrivacyInMemory(t *testing.T) {
 func TestPreviewPreservesMentionsAndExpiry(t *testing.T) {
 	c, sent := newOfflinePairedClient(t, nil)
 	member := types.NewJID("447700900001", types.DefaultUserServer)
-	c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
+	stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
 		return &types.GroupInfo{AddressingMode: types.AddressingModePN, GroupEphemeral: types.GroupEphemeral{IsEphemeral: true, DisappearingTimer: 86400}, Participants: []types.GroupParticipant{{JID: member, PhoneNumber: member}}}, nil
 	}
 	hits := 0

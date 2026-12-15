@@ -11,7 +11,6 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
-	wmstore "go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 
 	"github.com/sealjay/mcp-whatsapp/internal/ratelimit"
@@ -130,135 +129,12 @@ func (c *Client) inferReactionSender(ctx context.Context, chat types.JID, messag
 	return participant, nil
 }
 
-func (c *Client) resolveGroupSender(ctx context.Context, chat types.JID, sender string) (types.JID, error) {
-	groupInfo := c.groupInfo
-	wa := c.waClient()
-	if groupInfo == nil && wa != nil {
-		groupInfo = wa.GetGroupInfo
-	}
-	if groupInfo == nil {
-		return types.EmptyJID, errors.New("group addressing mode is unavailable")
-	}
-	groupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	info, err := groupInfo(groupCtx, chat)
-	if err != nil {
-		return types.EmptyJID, fmt.Errorf("group addressing mode is unavailable: %w", err)
-	}
-	if info == nil || (info.AddressingMode != types.AddressingModeLID && info.AddressingMode != types.AddressingModePN) {
-		return types.EmptyJID, errors.New("group addressing mode is unknown")
-	}
-	var lids wmstore.LIDStore
-	if wa != nil && wa.Store != nil {
-		lids = wa.Store.LIDs
-	}
-	return reactionParticipant(ctx, sender, info, lids)
-}
-
-func reactionParticipant(ctx context.Context, sender string, info *types.GroupInfo, lids wmstore.LIDStore) (types.JID, error) {
-	phone := types.NewJID(sender, types.DefaultUserServer)
-	lid := types.NewJID(sender, types.HiddenUserServer)
-	var member *types.GroupParticipant
-	for i := range info.Participants {
-		p := &info.Participants[i]
-		if !participantMatches(*p, phone) && !participantMatches(*p, lid) {
-			continue
-		}
-		if member != nil && !sameUser(member.JID, p.JID) {
-			return types.EmptyJID, errors.New("cached sender matches multiple group participants")
-		}
-		member = p
-	}
-	if member != nil {
-		expectedServer := types.DefaultUserServer
-		if info.AddressingMode == types.AddressingModeLID {
-			expectedServer = types.HiddenUserServer
-		}
-		if member.JID.Server != expectedServer {
-			return types.EmptyJID, errors.New("group participant has no address in the group's addressing mode")
-		}
-		return member.JID.ToNonAD(), nil
-	}
-
-	fromPhone, phoneErr := verifiedLIDForReactionPN(ctx, lids, phone)
-	fromLIDPN, lidErr := verifiedPNForReactionLID(ctx, lids, lid)
-	if info.AddressingMode == types.AddressingModePN {
-		if lidErr == nil {
-			if phoneErr == nil && fromPhone != lid {
-				return types.EmptyJID, errors.New("cached sender matches conflicting phone-number and LID identities")
-			}
-			return fromLIDPN, nil
-		}
-		if phoneErr == nil {
-			return phone, nil
-		}
-		return types.EmptyJID, errors.New("no verified phone-number or LID mapping is available for the cached sender")
-	}
-
-	var fromLID types.JID
-	if lidErr == nil {
-		fromLID, lidErr = verifiedLIDForReactionPN(ctx, lids, fromLIDPN)
-	}
-	switch {
-	case phoneErr == nil && lidErr == nil && fromPhone != fromLID:
-		return types.EmptyJID, errors.New("cached sender matches conflicting phone-number and LID mappings")
-	case phoneErr == nil:
-		return fromPhone, nil
-	case lidErr == nil:
-		return lid, nil
-	default:
-		return types.EmptyJID, errors.New("no verified LID mapping is available for the cached sender")
-	}
-}
-
-func verifiedLIDForReactionPN(ctx context.Context, lids wmstore.LIDStore, phone types.JID) (types.JID, error) {
-	if lids == nil {
-		return types.EmptyJID, errors.New("LID mapping store is unavailable")
-	}
-	lid, err := lids.GetLIDForPN(ctx, phone.ToNonAD())
-	if err != nil {
-		return types.EmptyJID, err
-	}
-	if lid.IsEmpty() || lid.Server != types.HiddenUserServer {
-		return types.EmptyJID, errors.New("no LID mapping is available for the cached phone number")
-	}
-	mappedPhone, err := lids.GetPNForLID(ctx, lid.ToNonAD())
-	if err != nil {
-		return types.EmptyJID, err
-	}
-	if mappedPhone.IsEmpty() || mappedPhone.ToNonAD() != phone.ToNonAD() {
-		return types.EmptyJID, errors.New("the cached phone number and LID mapping do not match")
-	}
-	return lid.ToNonAD(), nil
-}
-
-func verifiedPNForReactionLID(ctx context.Context, lids wmstore.LIDStore, lid types.JID) (types.JID, error) {
-	if lids == nil {
-		return types.EmptyJID, errors.New("LID mapping store is unavailable")
-	}
-	phone, err := lids.GetPNForLID(ctx, lid.ToNonAD())
-	if err != nil {
-		return types.EmptyJID, err
-	}
-	if phone.IsEmpty() || phone.Server != types.DefaultUserServer {
-		return types.EmptyJID, errors.New("no phone-number mapping is available for the cached LID")
-	}
-	mappedLID, err := lids.GetLIDForPN(ctx, phone.ToNonAD())
-	if err != nil {
-		return types.EmptyJID, err
-	}
-	if mappedLID.IsEmpty() || mappedLID.ToNonAD() != lid.ToNonAD() {
-		return types.EmptyJID, errors.New("the cached LID and phone-number mapping do not match")
-	}
-	return phone.ToNonAD(), nil
-}
-
 // SendReaction adds (or clears, if emoji is empty) a reaction to a message.
 // When senderJID is empty, the cached message and group addressing mode infer
 // the target sender where possible. It goes through the send rate limiter:
 // the reaction reaches the recipient's devices as a message.
 func (c *Client) SendReaction(ctx context.Context, chatJID, messageID, senderJID, emoji string) error {
-	if !c.isConnected() {
+	if !c.IsConnected() {
 		return errors.New("not connected to WhatsApp")
 	}
 	chat, err := parseRecipient(chatJID)
@@ -297,7 +173,7 @@ func (c *Client) SendReaction(ctx context.Context, chatJID, messageID, senderJID
 // SendReply sends a text reply that quotes targetMessageID from chatJID. Like
 // Send, it goes through the send rate limiter and caches the sent message.
 func (c *Client) SendReply(ctx context.Context, chatJID, targetMessageID, targetSenderJID, body string) error {
-	if !c.isConnected() {
+	if !c.IsConnected() {
 		return errors.New("not connected to WhatsApp")
 	}
 	chat, err := parseRecipient(chatJID)

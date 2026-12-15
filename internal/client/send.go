@@ -60,7 +60,7 @@ func (c *Client) send(ctx context.Context, opts SendMediaOptions) SendResult {
 		return SendResult{Message: "as_sticker requires media_path and cannot be combined with caption or view_once"}
 	}
 	wa := c.waClient()
-	if !c.isConnected() {
+	if !c.IsConnected() {
 		return SendResult{Success: false, Message: "Not connected to WhatsApp"}
 	}
 
@@ -88,10 +88,7 @@ func (c *Client) sendPrepared(ctx context.Context, wa *whatsmeow.Client, recipie
 	}
 	msg := &waProto.Message{}
 	if opts.AsSticker {
-		upload := c.stickerUpload
-		if upload == nil {
-			upload = wa.Upload
-		}
+		upload := c.apiFor(wa).Upload
 		sticker, err := c.uploadSticker(ctx, opts.MediaPath, upload)
 		if err != nil {
 			return SendResult{Message: err.Error()}
@@ -201,10 +198,7 @@ func (c *Client) sendMessageWithSession(ctx context.Context, wa *whatsmeow.Clien
 }
 
 func (c *Client) sendWithSession(ctx context.Context, wa *whatsmeow.Client, to types.JID, msg *waProto.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
-	if c.waSend != nil {
-		return c.waSend(ctx, to, msg, extra...)
-	}
-	return wa.SendMessage(ctx, to, msg, extra...)
+	return c.apiFor(wa).SendMessage(ctx, to, msg, extra...)
 }
 
 func (c *Client) disappearingTimer(ctx context.Context, wa *whatsmeow.Client, chat types.JID) (uint32, error) {
@@ -219,10 +213,7 @@ func (c *Client) disappearingTimer(ctx context.Context, wa *whatsmeow.Client, ch
 }
 
 func (c *Client) groupSendInfo(ctx context.Context, wa *whatsmeow.Client, chat types.JID) (*types.GroupInfo, error) {
-	lookup := c.groupInfo
-	if lookup == nil {
-		lookup = wa.GetGroupInfo
-	}
+	lookup := c.apiFor(wa).GetGroupInfo
 	gi, err := lookup(ctx, chat)
 	if err != nil || gi == nil || (gi.IsEphemeral && gi.DisappearingTimer == 0) || (!gi.IsEphemeral && gi.DisappearingTimer != 0) {
 		return nil, fmt.Errorf("unable to verify group disappearing-message settings; message not sent")
@@ -318,7 +309,7 @@ func (c *Client) attachMedia(ctx context.Context, wa *whatsmeow.Client, msg *waP
 
 	mediaType, mimeType := mediaTypeFromExt(safePath)
 
-	resp, err := wa.Upload(ctx, mediaData, mediaType)
+	resp, err := c.apiFor(wa).Upload(ctx, mediaData, mediaType)
 	if err != nil {
 		return fmt.Errorf("Error uploading media: %v", err)
 	}

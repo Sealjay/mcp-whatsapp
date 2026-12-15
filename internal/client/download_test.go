@@ -248,7 +248,7 @@ func TestDownload_InvalidCacheIsReplacedAfterValidatedDownload(t *testing.T) {
 	}
 
 	c := newClientWithStore(t, s)
-	c.downloadMedia = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) { return payload, nil }
+	stub(c).downloadMedia = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) { return payload, nil }
 	got := c.Download(context.Background(), msgID, jid, "")
 	if !got.Success {
 		t.Fatalf("expected redownload success: %+v", got)
@@ -425,7 +425,7 @@ func TestDownload_OutputPathRepeatIdenticalIsNoop(t *testing.T) {
 	if err := os.Remove(cachePath); err != nil {
 		t.Fatalf("evict cache: %v", err)
 	}
-	c.downloadMedia = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
+	stub(c).downloadMedia = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
 		t.Fatal("repeat call downloaded again")
 		return nil, nil
 	}
