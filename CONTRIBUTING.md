@@ -21,6 +21,8 @@ Match the existing Go style in `cmd/` and `internal/`. Do not commit `.env` file
 
 Install the [build prerequisites](README.md#prerequisites). Run `make check` for the review suite used in CI. It checks formatting, runs `go vet`, tests with the race detector and reports coverage. It also runs HTTP end-to-end tests, starts the binary with a temporary store and checks the pinned whatsmeow APIs.
 
+The checks scan the source directories, not attachments in the local store. The Make test and smoke targets ignore inherited `WHATSAPP_MCP_*` settings. `make login` and `make serve` still use them.
+
 To investigate a failure, run the relevant check on its own:
 
 ```bash
