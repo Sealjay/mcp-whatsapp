@@ -252,16 +252,18 @@ func TestReadOnlyServer_RejectsMutationTools(t *testing.T) {
 }
 
 func TestEveryToolHasReadOnlyClassification(t *testing.T) {
-	tools := NewServer(nil, nil, true).MCP().ListTools()
-	for name := range tools {
-		if _, ok := readOnlyToolAccess[name]; !ok {
-			t.Errorf("tool %q has no reviewed access classification", name)
+	s := NewServer(nil, nil, true)
+	tools := s.MCP().ListTools()
+	seen := map[string]bool{}
+	for _, spec := range s.toolSpecs() {
+		name := spec.tool.Name
+		if seen[name] || tools[name] == nil || spec.access != fullAccess && spec.access != readOnlyAccess {
+			t.Errorf("invalid or duplicate access classification for %s", name)
 		}
+		seen[name] = true
 	}
-	for name := range readOnlyToolAccess {
-		if tools[name] == nil {
-			t.Errorf("access classification names unregistered tool %q", name)
-		}
+	if len(seen) != len(tools) {
+		t.Fatal("unclassified registered tool")
 	}
 }
 

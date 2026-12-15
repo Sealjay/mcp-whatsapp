@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"go.mau.fi/whatsmeow/types"
+
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -82,32 +84,19 @@ func TestChatAllowlistAllowsBothPNAndLIDForms(t *testing.T) {
 }
 
 func TestEveryToolHasChatAllowlistClassification(t *testing.T) {
-	tools := NewServer(nil, nil, true).MCP().ListTools()
-	for name := range tools {
-		p, ok := chatToolPolicy[name]
-		if !ok {
-			t.Errorf("tool %q has no reviewed chat allowlist classification", name)
-			continue
+	s := NewServer(nil, nil, true)
+	tools := s.MCP().ListTools()
+	for _, spec := range s.toolSpecs() {
+		name := spec.tool.Name
+		if tools[name] == nil || spec.policy < chatDenied || spec.policy > chatFiltered {
+			t.Fatalf("unclassified tool %s", name)
 		}
-		if p == chatScoped {
-			if _, ok := chatToolArgs[name]; !ok {
-				t.Errorf("chat-scoped tool %q names no chat argument", name)
+		if spec.policy == chatScoped {
+			if _, ok := spec.tool.InputSchema.Properties[spec.target]; !ok {
+				t.Errorf("%s: no %s in schema", name, spec.target)
 			}
-		}
-	}
-	for name := range chatToolPolicy {
-		if tools[name] == nil {
-			t.Errorf("chat allowlist classification names unregistered tool %q", name)
-		}
-	}
-	for name, arg := range chatToolArgs {
-		if chatToolPolicy[name] != chatScoped {
-			t.Errorf("chatToolArgs has %q, which is not chat-scoped", name)
-			continue
-		}
-		schema, _ := json.Marshal(tools[name].Tool.InputSchema)
-		if !strings.Contains(string(schema), `"`+arg+`"`) {
-			t.Errorf("tool %q has no %q argument in its schema", name, arg)
+		} else if spec.target != "" {
+			t.Errorf("%s: unexpected target", name)
 		}
 	}
 }
@@ -116,9 +105,10 @@ func TestAllowlistServerRemovesAccountWideTools(t *testing.T) {
 	for _, readOnly := range []bool{false, true} {
 		s := NewServerWithOptions(nil, nil, Options{ReadOnly: readOnly, LabelsEnabled: true, AllowedChats: []string{"447700900001@s.whatsapp.net"}})
 		tools := s.MCP().ListTools()
-		for name, p := range chatToolPolicy {
+		for _, spec := range s.toolSpecs() {
+			name, p := spec.tool.Name, spec.policy
 			present := tools[name] != nil
-			wantPresent := p != chatDenied && (!readOnly || readOnlyToolAccess[name])
+			wantPresent := p != chatDenied && (!readOnly || spec.access == readOnlyAccess)
 			if present != wantPresent {
 				t.Errorf("readOnly=%v: tool %q present=%v, want %v", readOnly, name, present, wantPresent)
 			}
@@ -407,7 +397,7 @@ func TestAllowlistEndToEnd(t *testing.T) {
 func TestAllowlistMiddlewareUsesTypedArguments(t *testing.T) {
 	s := &Server{allow: &chatAllowlist{entries: []string{allowedDM}}}
 	called := false
-	next := func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	next := func(context.Context, mcp.CallToolRequest, sendReplyArgs) (*mcp.CallToolResult, error) {
 		called = true
 		return mcp.NewToolResultText("ok"), nil
 	}
@@ -418,7 +408,7 @@ func TestAllowlistMiddlewareUsesTypedArguments(t *testing.T) {
 		var req mcp.CallToolRequest
 		req.Params.Name = "send_reply"
 		req.Params.RawArguments = json.RawMessage(raw)
-		result, err := s.chatAllowlistMiddleware(next)(context.Background(), req)
+		result, err := scopedSpec(s, mcp.NewTool("send_reply"), fullAccess, "chat_jid", next).handler(context.Background(), req)
 		if err != nil || !result.IsError || called {
 			t.Fatalf("unsafe call: %#v %v", result, err)
 		}
@@ -555,7 +545,6 @@ func TestAllowlistAliasesAndBackfill(t *testing.T) {
 		t.Fatalf("alias page exposed another allowed chat: %s", page)
 	}
 
-	h.server.backfillUntil = time.Time{}
 	out, isErr = h.call("list_messages", map[string]any{"chat_jid": allowedDM, "backfill": true})
 	if isErr || !strings.Contains(out, "cached messages use both chat addresses") || calls != 1 {
 		t.Fatalf("ambiguous anchor: %s, calls=%d", out, calls)
@@ -575,13 +564,11 @@ func TestAllowlistGroupListing(t *testing.T) {
 	if h.server.MCP().GetTool("list_groups") == nil {
 		t.Fatal("list_groups was removed from the scoped read-only toolset")
 	}
-	h.server.registerListGroups(func(context.Context) (string, error) {
-		return `[
-			{"JID":"` + blockedGroup + `","Name":"Work"},
-			{"JID":"` + allowedGroup + `","Name":"Family","LinkedParentJID":"` + blockedGroup + `"},
-			{"JID":"` + allowedDM + `","Name":"Not a group"}
-		]`, nil
-	})
+	h.server.register(h.server.listGroupsTool(func(context.Context) ([]*types.GroupInfo, error) {
+		var groups []*types.GroupInfo
+		err := json.Unmarshal([]byte(`[ {"JID":"`+blockedGroup+`","Name":"Work"},{"JID":"`+allowedGroup+`","Name":"Family","LinkedParentJID":"`+blockedGroup+`"},{"JID":"`+allowedDM+`","Name":"Not a group"}]`), &groups)
+		return groups, err
+	}))
 	out, isErr := h.call("list_groups", nil)
 	if isErr {
 		t.Fatal(out)

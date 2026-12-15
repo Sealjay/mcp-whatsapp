@@ -51,6 +51,7 @@ type Config struct {
 
 // Client wraps a whatsmeow.Client together with the message cache and logger.
 type Client struct {
+	backfill        backfillGate
 	deviceContainer *sqlstore.Container
 	pairOwner
 	// wa can change at pairing handoff; read it through waClient.

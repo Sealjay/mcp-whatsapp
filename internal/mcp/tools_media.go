@@ -8,22 +8,14 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
-// registerMediaTools wires the poll + contact-card tools.
-func (s *Server) registerMediaTools() {
-	s.registerSendPoll()
-	s.registerSendPollVote()
-	s.registerGetPollResults()
-	s.registerSendContactCard()
-}
-
 type sendPollArgs struct {
-	Recipient       string   `json:"recipient"`
+	targetArgs
 	Question        string   `json:"question"`
 	Options         []string `json:"options"`
 	SelectableCount int      `json:"selectable_count,omitempty"`
 }
 
-func (s *Server) registerSendPoll() {
+func (s *Server) sendPollTool() toolSpec {
 	tool := mcp.NewTool("send_poll",
 		mcp.WithDescription("Send a new WhatsApp poll message with 2 to 32 options; recipients see a votable poll card and an outgoing row plus poll metadata is persisted locally so votes can be tallied. Reversible via delete_message (revoke). Use send_poll_vote to cast votes and get_poll_results to read tallies. Returns a JSON object `{Success, Message, ID}` where `ID` is the poll message ID on success."),
 		mcp.WithString("recipient", mcp.Required(), mcp.Description(recipientDesc)),
@@ -35,7 +27,7 @@ func (s *Server) registerSendPoll() {
 		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, req mcp.CallToolRequest, a sendPollArgs) (*mcp.CallToolResult, error) {
+	return scopedSpec(s, tool, fullAccess, "recipient", func(ctx context.Context, req mcp.CallToolRequest, a sendPollArgs) (*mcp.CallToolResult, error) {
 		ctx = withRateLimitOverride(ctx, req)
 		if r := requireNonEmpty("recipient", a.Recipient); r != nil {
 			return r, nil
@@ -51,16 +43,16 @@ func (s *Server) registerSendPoll() {
 		}
 		r := s.client.SendPoll(ctx, a.Recipient, a.Question, a.Options, a.SelectableCount)
 		return resultJSON(r)
-	}))
+	})
 }
 
 type sendPollVoteArgs struct {
-	ChatJID       string   `json:"chat_jid"`
+	targetArgs
 	PollMessageID string   `json:"poll_message_id"`
 	Options       []string `json:"options"`
 }
 
-func (s *Server) registerSendPollVote() {
+func (s *Server) sendPollVoteTool() toolSpec {
 	tool := mcp.NewTool("send_poll_vote",
 		mcp.WithDescription("Cast or re-cast a vote on a previously-seen poll; each call replaces the caller's prior vote on that poll, and the new tally is broadcast to the chat. Reversible by calling again with the desired option set (or an empty list to clear). Prerequisite: the poll must be in the local cache, i.e. send_poll was used or we received the poll via sync. Returns a JSON object `{Success, Message, ID}` where `ID` is the vote message ID."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
@@ -71,7 +63,7 @@ func (s *Server) registerSendPollVote() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, req mcp.CallToolRequest, a sendPollVoteArgs) (*mcp.CallToolResult, error) {
+	return scopedSpec(s, tool, fullAccess, "chat_jid", func(ctx context.Context, req mcp.CallToolRequest, a sendPollVoteArgs) (*mcp.CallToolResult, error) {
 		ctx = withRateLimitOverride(ctx, req)
 		if r := requireNonEmpty("chat_jid", a.ChatJID); r != nil {
 			return r, nil
@@ -87,15 +79,15 @@ func (s *Server) registerSendPollVote() {
 		}
 		r := s.client.SendPollVote(ctx, a.ChatJID, a.PollMessageID, a.Options)
 		return resultJSON(r)
-	}))
+	})
 }
 
 type getPollResultsArgs struct {
-	ChatJID       string `json:"chat_jid"`
+	targetArgs
 	PollMessageID string `json:"poll_message_id"`
 }
 
-func (s *Server) registerGetPollResults() {
+func (s *Server) getPollResultsTool() toolSpec {
 	tool := mcp.NewTool("get_poll_results",
 		mcp.WithDescription(offlineSafePrefix+"Return the current vote tally for a cached poll. Read-only; no side effects. Zero-vote options are included so the response always lists every original option. Returns a JSON object `{poll_message_id, chat_jid, tally}` where `tally` is `option_label -> vote_count`."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
@@ -105,7 +97,7 @@ func (s *Server) registerGetPollResults() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(false),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a getPollResultsArgs) (*mcp.CallToolResult, error) {
+	return scopedSpec(s, tool, readOnlyAccess, "chat_jid", func(ctx context.Context, _ mcp.CallToolRequest, a getPollResultsArgs) (*mcp.CallToolResult, error) {
 		if r := requireNonEmpty("chat_jid", a.ChatJID); r != nil {
 			return r, nil
 		}
@@ -120,17 +112,17 @@ func (s *Server) registerGetPollResults() {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return resultJSON(r)
-	}))
+	})
 }
 
 type sendContactCardArgs struct {
-	Recipient string `json:"recipient"`
-	Name      string `json:"name"`
-	Phone     string `json:"phone,omitempty"`
-	VCard     string `json:"vcard,omitempty"`
+	targetArgs
+	Name  string `json:"name"`
+	Phone string `json:"phone,omitempty"`
+	VCard string `json:"vcard,omitempty"`
 }
 
-func (s *Server) registerSendContactCard() {
+func (s *Server) sendContactCardTool() toolSpec {
 	tool := mcp.NewTool("send_contact_card",
 		mcp.WithDescription("Send a WhatsApp contact card; recipients see a tappable contact entry they can save to their address book and the outgoing message is persisted to the local cache. When `vcard` is omitted a minimal vCard 3.0 is synthesised from `name` + `phone`. Reversible via delete_message (revoke). Returns a JSON object `{Success, Message, ID}` where `ID` is the WhatsApp message ID on success."),
 		mcp.WithString("recipient", mcp.Required(), mcp.Description(recipientDesc)),
@@ -142,7 +134,7 @@ func (s *Server) registerSendContactCard() {
 		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, req mcp.CallToolRequest, a sendContactCardArgs) (*mcp.CallToolResult, error) {
+	return scopedSpec(s, tool, fullAccess, "recipient", func(ctx context.Context, req mcp.CallToolRequest, a sendContactCardArgs) (*mcp.CallToolResult, error) {
 		ctx = withRateLimitOverride(ctx, req)
 		if r := requireNonEmpty("recipient", a.Recipient); r != nil {
 			return r, nil
@@ -152,5 +144,5 @@ func (s *Server) registerSendContactCard() {
 		}
 		r := s.client.SendContactCard(ctx, a.Recipient, a.Name, a.Phone, a.VCard)
 		return resultJSON(r)
-	}))
+	})
 }

@@ -3,10 +3,8 @@ package mcp
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -71,6 +69,9 @@ func TestBackfillWorkflow(t *testing.T) {
 		t.Fatalf("workflow: %q calls=%d", out, calls)
 	}
 	t.Logf("Synthetic user workflow output:\n%s", out)
+	s.backfillSend = func(context.Context, string, int) (client.HistorySyncOutcome, error) {
+		return client.HistorySyncRefused, client.ErrBackfillCooldown
+	}
 	if got := call(map[string]any{"chat_jid": chat, "backfill": true}); !strings.Contains(got, "cooldown active") {
 		t.Fatal(got)
 	}
@@ -81,7 +82,6 @@ func TestBackfillWorkflow(t *testing.T) {
 		t.Fatalf("cancelled: %v %v", outcome, cancelErr)
 	}
 	s.backfillSend = nil
-	s.backfillUntil = time.Time{}
 	if got := call(map[string]any{"chat_jid": chat, "backfill": true}); !strings.Contains(got, "client not connected") || !strings.Contains(got, "Project update") {
 		t.Fatal(got)
 	}
@@ -125,31 +125,5 @@ func TestBackfillBoundsAndRefusals(t *testing.T) {
 	if got := s.autoBackfill(context.Background(), a, 20, oneMatch); !strings.Contains(got, "outcome unknown") {
 		t.Fatal(got)
 	}
-	if got := s.autoBackfill(context.Background(), listMessagesArgs{ChatJID: "42@lid"}, 20, oneMatch); !strings.Contains(got, "cooldown") {
-		t.Fatal(got)
-	}
-}
 
-func TestBackfillConcurrent(t *testing.T) {
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	var wg sync.WaitGroup
-	s := &Server{backfillSend: func(context.Context, string, int) (client.HistorySyncOutcome, error) {
-		close(entered)
-		<-release
-		return client.HistorySyncAttempted, nil
-	}}
-	oneMatch := []store.Message{{ID: "synthetic-anchor"}}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		s.autoBackfill(context.Background(), listMessagesArgs{ChatJID: "1@s.whatsapp.net"}, 20, oneMatch)
-	}()
-	<-entered
-	got := s.autoBackfill(context.Background(), listMessagesArgs{ChatJID: "2@lid"}, 20, oneMatch)
-	close(release)
-	wg.Wait()
-	if !strings.Contains(got, "cooldown") {
-		t.Fatal(fmt.Sprint(got))
-	}
 }

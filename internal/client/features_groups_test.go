@@ -142,9 +142,9 @@ func TestListJoinedGroups_NotConnected(t *testing.T) {
 	assertNotConnected(t, err)
 }
 
-func TestGetGroupInfoJSON_NotConnected(t *testing.T) {
+func TestGroupInfo_NotConnected(t *testing.T) {
 	c := newDisconnectedClient()
-	_, err := c.GetGroupInfoJSON(context.Background(), "123@g.us")
+	_, err := c.GroupInfo(context.Background(), "123@g.us")
 	assertNotConnected(t, err)
 }
 

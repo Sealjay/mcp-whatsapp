@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"go.mau.fi/whatsmeow/types"
+
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,27 +12,12 @@ import (
 	"github.com/sealjay/mcp-whatsapp/internal/client"
 )
 
-// registerGroupTools wires every group-management MCP tool.
-func (s *Server) registerGroupTools() {
-	s.registerCreateGroup()
-	s.registerLeaveGroup()
-	s.registerListGroups(s.client.ListJoinedGroups)
-	s.registerGetGroupInfo()
-	s.registerUpdateGroupParticipants()
-	s.registerSetGroupName()
-	s.registerSetGroupTopic()
-	s.registerSetGroupAnnounce()
-	s.registerSetGroupLocked()
-	s.registerGetGroupInviteLink()
-	s.registerJoinGroupWithLink()
-}
-
 type createGroupArgs struct {
 	Name         string   `json:"name"`
 	Participants []string `json:"participants"`
 }
 
-func (s *Server) registerCreateGroup() {
+func (s *Server) createGroupTool() toolSpec {
 	tool := mcp.NewTool("create_group",
 		mcp.WithDescription("Create a WhatsApp group with the paired user as admin and history sharing restricted to admins; use update_group_participants for an existing group. WhatsApp notifies added members; leaving or removing members cannot undo the creation or notifications. Returns JSON `{jid, info}` with the new group JID and metadata."),
 		mcp.WithString("name", mcp.Required(), mcp.Description("group display name (subject)")),
@@ -40,7 +27,7 @@ func (s *Server) registerCreateGroup() {
 		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a createGroupArgs) (*mcp.CallToolResult, error) {
+	return toolSpec{tool: tool, access: fullAccess, policy: chatDenied, handler: mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a createGroupArgs) (*mcp.CallToolResult, error) {
 		if r := requireNonEmpty("name", a.Name); r != nil {
 			return r, nil
 		}
@@ -52,14 +39,14 @@ func (s *Server) registerCreateGroup() {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return resultJSON(map[string]any{"jid": jid, "info": json.RawMessage(info)})
-	}))
+	})}
 }
 
 type leaveGroupArgs struct {
-	ChatJID string `json:"chat_jid"`
+	targetArgs
 }
 
-func (s *Server) registerLeaveGroup() {
+func (s *Server) leaveGroupTool() toolSpec {
 	tool := mcp.NewTool("leave_group",
 		mcp.WithDescription("Leave a WhatsApp group; remaining members see a `you left` system message and the paired user loses access to all future messages in the chat. Permanent — to rejoin you must be re-added by an admin or invited via a fresh link (join_group_with_link). Prefer setting privacy or muting on the client if you only want silence. Returns the plain-text string `Left group <chat_jid>`."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
@@ -68,7 +55,7 @@ func (s *Server) registerLeaveGroup() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a leaveGroupArgs) (*mcp.CallToolResult, error) {
+	return scopedSpec(s, tool, fullAccess, "chat_jid", func(ctx context.Context, _ mcp.CallToolRequest, a leaveGroupArgs) (*mcp.CallToolResult, error) {
 		if r := requireNonEmpty("chat_jid", a.ChatJID); r != nil {
 			return r, nil
 		}
@@ -76,10 +63,10 @@ func (s *Server) registerLeaveGroup() {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return mcp.NewToolResultText(fmt.Sprintf("Left group %s", a.ChatJID)), nil
-	}))
+	})
 }
 
-func (s *Server) registerListGroups(list func(context.Context) (string, error)) {
+func (s *Server) listGroupsTool(list func(context.Context) ([]*types.GroupInfo, error)) toolSpec {
 	tool := mcp.NewTool("list_groups",
 		mcp.WithDescription("List the paired user's current groups from WhatsApp, limited to allowed chats when configured. This read-only call may refresh local group data; use get_group_info to inspect one group. Returns a JSON array of group metadata with JIDs, subjects, participants and settings."),
 		mcp.WithReadOnlyHintAnnotation(true),
@@ -87,8 +74,8 @@ func (s *Server) registerListGroups(list func(context.Context) (string, error)) 
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		js, err := list(ctx)
+	return toolSpec{tool: tool, access: readOnlyAccess, policy: chatFiltered, handler: func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		groups, err := list(ctx)
 		if err != nil {
 			if s.allow != nil {
 				return mcp.NewToolResultError("could not list joined groups"), nil
@@ -96,19 +83,17 @@ func (s *Server) registerListGroups(list func(context.Context) (string, error)) 
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		if s.allow != nil {
-			if js, err = s.filterGroupsJSON(ctx, js); err != nil {
-				return mcp.NewToolResultError("could not filter joined groups"), nil
-			}
+			return resultJSON(s.allowedGroups(ctx, groups))
 		}
-		return mcp.NewToolResultText(js), nil
-	})
+		return resultJSON(groups)
+	}}
 }
 
 type getGroupInfoArgs struct {
-	ChatJID string `json:"chat_jid"`
+	targetArgs
 }
 
-func (s *Server) registerGetGroupInfo() {
+func (s *Server) getGroupInfoTool() toolSpec {
 	tool := mcp.NewTool("get_group_info",
 		mcp.WithDescription("Fetch live group metadata (subject, topic, participants with admin flags, announce/locked settings, invite config) for the given group JID. Read-only; no side effects. Use list_groups to discover which groups exist. Returns a JSON object describing the group."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
@@ -117,35 +102,30 @@ func (s *Server) registerGetGroupInfo() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a getGroupInfoArgs) (*mcp.CallToolResult, error) {
+	return scopedSpec(s, tool, readOnlyAccess, "chat_jid", func(ctx context.Context, _ mcp.CallToolRequest, a getGroupInfoArgs) (*mcp.CallToolResult, error) {
 		if r := requireNonEmpty("chat_jid", a.ChatJID); r != nil {
 			return r, nil
 		}
-		js, err := s.client.GetGroupInfoJSON(ctx, a.ChatJID)
+		info, err := s.client.GroupInfo(ctx, a.ChatJID)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		if s.allow != nil {
-			var group map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(js), &group); err != nil {
-				return mcp.NewToolResultError("could not filter group metadata"), nil
-			}
-			hideOutsideGroupParent(group, s.allow.Set(ctx))
-			return resultJSON(group)
+			return resultJSON(scopeGroup(info, s.allow.Set(ctx)))
 		}
-		return mcp.NewToolResultText(js), nil
-	}))
+		return resultJSON(info)
+	})
 }
 
 type updateGroupParticipantsArgs struct {
-	ChatJID       string   `json:"chat_jid"`
+	targetArgs
 	Participants  []string `json:"participants"`
 	Action        string   `json:"action"`
 	SendInvite    *bool    `json:"send_invite,omitempty"`
 	InviteMessage string   `json:"invite_message,omitempty"`
 }
 
-func (s *Server) registerUpdateGroupParticipants() {
+func (s *Server) updateGroupParticipantsTool() toolSpec {
 	tool := mcp.NewTool("update_group_participants",
 		mcp.WithDescription("Add, remove, promote, or demote participants of a group after first checking that the paired user is a group admin (or, for `add`, that the group lets every member add) — if not, it fails and nothing changes. The group shows a system message for each change; people whose privacy settings block being added directly get a WhatsApp group-invite card in their 1:1 chat instead (unless `send_invite=false`) and join by tapping it; invites share the outbound rate limit (about one per 45–90 s), so in a batch the rest come back as `invite_required` with a retry hint — repeat the add for them later. Reversible by calling again with the inverse action (`add` ↔ `remove`, `promote` ↔ `demote`), though a sent invite cannot be recalled. Returns `{chat_jid, group_name, action, is_admin, results: [{input, jid, status, error_code?, error?, invite_message_id?, invite_expires_at?}]}` where status is one of added, removed, promoted, demoted, already_member, not_member, invite_sent, invite_required, invite_failed, failed."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description("group JID as `<digits>-<timestamp>@g.us` or `<digits>@g.us` (use list_groups to find it)")),
@@ -160,7 +140,7 @@ func (s *Server) registerUpdateGroupParticipants() {
 		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a updateGroupParticipantsArgs) (*mcp.CallToolResult, error) {
+	return scopedSpec(s, tool, fullAccess, "chat_jid", func(ctx context.Context, _ mcp.CallToolRequest, a updateGroupParticipantsArgs) (*mcp.CallToolResult, error) {
 		if r := requireNonEmpty("chat_jid", a.ChatJID); r != nil {
 			return r, nil
 		}
@@ -172,15 +152,15 @@ func (s *Server) registerUpdateGroupParticipants() {
 			InviteMessage: a.InviteMessage,
 		})
 		return toolResult(report, err)
-	}))
+	})
 }
 
 type setGroupNameArgs struct {
-	ChatJID string `json:"chat_jid"`
-	Name    string `json:"name"`
+	targetArgs
+	Name string `json:"name"`
 }
 
-func (s *Server) registerSetGroupName() {
+func (s *Server) setGroupNameTool() toolSpec {
 	tool := mcp.NewTool("set_group_name",
 		mcp.WithDescription("Rename a group; use set_group_topic to change the description instead. Members see the new name and you can restore the old one; only admins can rename a locked group. Returns `Group <chat_jid> renamed to \"<name>\"`."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
@@ -190,7 +170,7 @@ func (s *Server) registerSetGroupName() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a setGroupNameArgs) (*mcp.CallToolResult, error) {
+	return scopedSpec(s, tool, fullAccess, "chat_jid", func(ctx context.Context, _ mcp.CallToolRequest, a setGroupNameArgs) (*mcp.CallToolResult, error) {
 		if r := requireNonEmpty("chat_jid", a.ChatJID); r != nil {
 			return r, nil
 		}
@@ -201,15 +181,15 @@ func (s *Server) registerSetGroupName() {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return mcp.NewToolResultText(fmt.Sprintf("Group %s renamed to %q", a.ChatJID, a.Name)), nil
-	}))
+	})
 }
 
 type setGroupTopicArgs struct {
-	ChatJID string  `json:"chat_jid"`
-	Topic   *string `json:"topic"`
+	targetArgs
+	Topic *string `json:"topic"`
 }
 
-func (s *Server) registerSetGroupTopic() {
+func (s *Server) setGroupTopicTool() toolSpec {
 	tool := mcp.NewTool("set_group_topic",
 		mcp.WithDescription("Change a group's description, or pass an empty string to clear it; use set_group_name to rename the group. Members see the change and you can restore the previous text; only admins can edit a locked group. Returns `Group <chat_jid> topic updated`."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
@@ -219,7 +199,7 @@ func (s *Server) registerSetGroupTopic() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a setGroupTopicArgs) (*mcp.CallToolResult, error) {
+	return scopedSpec(s, tool, fullAccess, "chat_jid", func(ctx context.Context, _ mcp.CallToolRequest, a setGroupTopicArgs) (*mcp.CallToolResult, error) {
 		if r := requireNonEmpty("chat_jid", a.ChatJID); r != nil {
 			return r, nil
 		}
@@ -230,15 +210,15 @@ func (s *Server) registerSetGroupTopic() {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return mcp.NewToolResultText(fmt.Sprintf("Group %s topic updated", a.ChatJID)), nil
-	}))
+	})
 }
 
 type setGroupAnnounceArgs struct {
-	ChatJID      string `json:"chat_jid"`
-	AnnounceOnly *bool  `json:"announce_only"`
+	targetArgs
+	AnnounceOnly *bool `json:"announce_only"`
 }
 
-func (s *Server) registerSetGroupAnnounce() {
+func (s *Server) setGroupAnnounceTool() toolSpec {
 	tool := mcp.NewTool("set_group_announce",
 		mcp.WithDescription("Only group admins can change who can post; use set_group_locked to control who can edit group details. Members see the change and you can reverse it by passing the opposite value. Returns `Group <chat_jid> announce_only=<bool>`."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
@@ -248,7 +228,7 @@ func (s *Server) registerSetGroupAnnounce() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a setGroupAnnounceArgs) (*mcp.CallToolResult, error) {
+	return scopedSpec(s, tool, fullAccess, "chat_jid", func(ctx context.Context, _ mcp.CallToolRequest, a setGroupAnnounceArgs) (*mcp.CallToolResult, error) {
 		if r := requireNonEmpty("chat_jid", a.ChatJID); r != nil {
 			return r, nil
 		}
@@ -259,15 +239,15 @@ func (s *Server) registerSetGroupAnnounce() {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return mcp.NewToolResultText(fmt.Sprintf("Group %s announce_only=%t", a.ChatJID, *a.AnnounceOnly)), nil
-	}))
+	})
 }
 
 type setGroupLockedArgs struct {
-	ChatJID string `json:"chat_jid"`
-	Locked  *bool  `json:"locked"`
+	targetArgs
+	Locked *bool `json:"locked"`
 }
 
-func (s *Server) registerSetGroupLocked() {
+func (s *Server) setGroupLockedTool() toolSpec {
 	tool := mcp.NewTool("set_group_locked",
 		mcp.WithDescription("Only group admins can change who can edit the group’s name, description and icon; use set_group_announce to control who can post. Members see the change and you can reverse it by passing the opposite value. Returns `Group <chat_jid> locked=<bool>`."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
@@ -277,7 +257,7 @@ func (s *Server) registerSetGroupLocked() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a setGroupLockedArgs) (*mcp.CallToolResult, error) {
+	return scopedSpec(s, tool, fullAccess, "chat_jid", func(ctx context.Context, _ mcp.CallToolRequest, a setGroupLockedArgs) (*mcp.CallToolResult, error) {
 		if r := requireNonEmpty("chat_jid", a.ChatJID); r != nil {
 			return r, nil
 		}
@@ -288,15 +268,15 @@ func (s *Server) registerSetGroupLocked() {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return mcp.NewToolResultText(fmt.Sprintf("Group %s locked=%t", a.ChatJID, *a.Locked)), nil
-	}))
+	})
 }
 
 type getGroupInviteLinkArgs struct {
-	ChatJID string `json:"chat_jid"`
-	Reset   bool   `json:"reset,omitempty"`
+	targetArgs
+	Reset bool `json:"reset,omitempty"`
 }
 
-func (s *Server) registerGetGroupInviteLink() {
+func (s *Server) getGroupInviteLinkTool() toolSpec {
 	tool := mcp.NewTool("get_group_invite_link",
 		mcp.WithDescription("Return a group's current invite link, or revoke and mint a fresh one when `reset=true`. Warning: `reset=true` permanently invalidates the previous link — anyone holding a previously-shared copy can no longer use it to join, and there is no undo. Prerequisite: admin. Use join_group_with_link to consume an invite. Returns a JSON object `{link}` containing the active invite URL."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
@@ -308,20 +288,20 @@ func (s *Server) registerGetGroupInviteLink() {
 		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a getGroupInviteLinkArgs) (*mcp.CallToolResult, error) {
+	return scopedSpec(s, tool, fullAccess, "chat_jid", func(ctx context.Context, _ mcp.CallToolRequest, a getGroupInviteLinkArgs) (*mcp.CallToolResult, error) {
 		if r := requireNonEmpty("chat_jid", a.ChatJID); r != nil {
 			return r, nil
 		}
 		link, err := s.client.GetGroupInviteLink(ctx, a.ChatJID, a.Reset)
 		return toolResult(map[string]string{"link": link}, err)
-	}))
+	})
 }
 
 type joinGroupArgs struct {
 	LinkOrCode string `json:"link_or_code"`
 }
 
-func (s *Server) registerJoinGroupWithLink() {
+func (s *Server) joinGroupWithLinkTool() toolSpec {
 	tool := mcp.NewTool("join_group_with_link",
 		mcp.WithDescription("Join a WhatsApp group via a `chat.whatsapp.com/<code>` invite URL or the bare invite code; existing members see a `joined via invite link` system message and the new chat appears for the paired user. Reversible via leave_group (which is itself permanent). Use get_group_invite_link to mint or read invite links. Returns a JSON object `{jid}` containing the joined group's JID."),
 		mcp.WithString("link_or_code", mcp.Required(), mcp.Description("full invite URL (`https://chat.whatsapp.com/<code>`) or just the trailing invite code")),
@@ -330,11 +310,11 @@ func (s *Server) registerJoinGroupWithLink() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a joinGroupArgs) (*mcp.CallToolResult, error) {
+	return toolSpec{tool: tool, access: fullAccess, policy: chatDenied, handler: mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a joinGroupArgs) (*mcp.CallToolResult, error) {
 		if r := requireNonEmpty("link_or_code", a.LinkOrCode); r != nil {
 			return r, nil
 		}
 		jid, err := s.client.JoinGroupWithLink(ctx, a.LinkOrCode)
 		return toolResult(map[string]string{"jid": jid}, err)
-	}))
+	})}
 }
