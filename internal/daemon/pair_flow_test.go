@@ -367,7 +367,8 @@ type candidateFixture struct {
 	paired       func()
 	expire       func(error)
 	acceptErr    error
-	disconnected bool
+	acceptHook   func(context.Context) error
+	disconnected atomic.Bool
 }
 
 func (c *candidateFixture) Start(ctx context.Context, qr func(string), paired func(), expire func(error)) error {
@@ -375,8 +376,13 @@ func (c *candidateFixture) Start(ctx context.Context, qr func(string), paired fu
 	qr("fixture")
 	return nil
 }
-func (c *candidateFixture) Accept(context.Context) error { return c.acceptErr }
-func (c *candidateFixture) Disconnect()                  { c.disconnected = true }
+func (c *candidateFixture) Accept(ctx context.Context) error {
+	if c.acceptHook != nil {
+		return c.acceptHook(ctx)
+	}
+	return c.acceptErr
+}
+func (c *candidateFixture) Disconnect()                  { c.disconnected.Store(true) }
 func (c *candidateFixture) PairPhone(context.Context, string) (string, error) {
 	return "active code", nil
 }
@@ -413,18 +419,18 @@ func TestCandidateLifetimeAcrossExpiryAndAdoption(t *testing.T) {
 	first.Disconnect()
 	first.paired()
 	first.expire(nil)
-	if second.disconnected || second.ctx.Err() != nil || paired != 0 || f.cache.Expired() {
+	if second.disconnected.Load() || second.ctx.Err() != nil || paired != 0 || f.cache.Expired() {
 		t.Fatal("stale cleanup changed the replacement")
 	}
 	second.paired()
-	if paired != 1 || !f.cache.Paired() || second.disconnected || second.ctx.Err() != nil {
+	if paired != 1 || !f.cache.Paired() || second.disconnected.Load() || second.ctx.Err() != nil {
 		t.Fatal("adoption cancelled or disconnected the SDK reconnect")
 	}
 	if _, err := f.PairPhone(t.Context(), "12345678"); err == nil {
 		t.Fatal("adopted session still handles pairing requests")
 	}
 	f.stop()
-	if !second.disconnected || second.ctx.Err() == nil {
+	if !second.disconnected.Load() || second.ctx.Err() == nil {
 		t.Fatal("shutdown leaked adopted socket")
 	}
 }
@@ -437,10 +443,44 @@ func TestCandidateOwnershipFailureBlocksMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.paired()
-	if !c.disconnected || c.ctx.Err() == nil || !f.blocked() || f.cache.Paired() || f.pairingError() == nil {
+	if !c.disconnected.Load() || c.ctx.Err() == nil || !f.blocked() || f.cache.Paired() || f.pairingError() == nil {
 		t.Fatal("ownership failure left socket or MCP available")
 	}
 	if _, err := f.ensure(); err == nil {
 		t.Fatal("ownership failure allowed another attempt")
+	}
+}
+
+func TestAcceptDoesNotHoldLockAgainstStopOrBlocked(t *testing.T) {
+	started := make(chan struct{})
+	c := &candidateFixture{
+		acceptHook: func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	d := &lifecycleDriver{newFakePairDriver(false), []*candidateFixture{c}}
+	f := newPairFlow(d, NewPairCache())
+	f.bind(t.Context(), func() { t.Fatal("cancelled accept reported success") })
+	if err := f.start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		c.paired()
+		close(done)
+	}()
+	<-started
+
+	// f.blocked() and f.stop() must not deadlock while Accept is blocked.
+	if f.blocked() {
+		t.Fatal("unexpected blocked state while Accept in progress")
+	}
+	f.stop()
+	<-done
+
+	if !c.disconnected.Load() || c.ctx.Err() == nil || f.cache.Paired() {
+		t.Fatal("stop during Accept did not clean up candidate or prevent adoption")
 	}
 }

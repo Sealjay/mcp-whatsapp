@@ -219,7 +219,17 @@ func (f *pairFlow) launch(run *pairRun) error {
 			f.mu.Unlock()
 			return
 		}
-		if err := socket.Accept(run.ctx); err != nil {
+		f.mu.Unlock()
+
+		err := socket.Accept(run.ctx)
+
+		f.mu.Lock()
+		if f.cur != run || run.ctx.Err() != nil {
+			f.mu.Unlock()
+			run.close()
+			return
+		}
+		if err != nil {
 			f.ownershipBlocked = true
 			f.lastErr = errors.New("could not verify store ownership; restart the daemon to recheck the saved session")
 			f.cur = nil

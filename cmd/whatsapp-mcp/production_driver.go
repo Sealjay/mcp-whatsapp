@@ -32,6 +32,10 @@ func (p *productionDriver) NewCandidate(ctx context.Context) (daemon.Candidate, 
 	if err != nil {
 		return nil, err
 	}
+	if ctx.Err() != nil {
+		s.Disconnect()
+		return nil, ctx.Err()
+	}
 	if p.c.IsConnected() {
 		p.c.Disconnect()
 	}
