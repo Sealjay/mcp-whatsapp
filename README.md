@@ -32,7 +32,7 @@ There are 43 tools advertised by default. That count includes `transcribe_audio`
 
 ### Prerequisites
 
-- Go 1.26+ to build from source.
+- Go 1.26+ to build from source. Use a patched toolchain (at least 1.26.12 or 1.27.5 on those release lines) for the [IDNA fix](https://pkg.go.dev/vuln/GO-2026-7051).
 - A C toolchain with CGO enabled for every source build (the SQLite driver needs it).
 - Make and Bash to use `make build`. On Windows, or without Make, build directly with Go: see [docs/windows.md](docs/windows.md).
 - An MCP client that can reach an HTTP MCP endpoint, directly or through a bridge (Claude Code, Cursor, Claude Desktop and others).
