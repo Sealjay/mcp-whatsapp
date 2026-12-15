@@ -7,7 +7,6 @@ import (
 	"github.com/sealjay/mcp-whatsapp/internal/client"
 	mcpsrv "github.com/sealjay/mcp-whatsapp/internal/mcp"
 	"github.com/sealjay/mcp-whatsapp/internal/security"
-	"github.com/sealjay/mcp-whatsapp/internal/transfer"
 	"os"
 	"strconv"
 )
@@ -93,7 +92,7 @@ func parseServeConfig(args []string) (serveConfig, error) {
 	}
 
 	cfg.transferToken = os.Getenv("WHATSAPP_MCP_TRANSFER_BACKEND_TOKEN")
-	if cfg.transferAddr != "" && (!transfer.IsLoopbackLiteral(cfg.transferAddr) || cfg.transferToken == "" ||
+	if cfg.transferAddr != "" && (!security.IsLoopbackLiteral(cfg.transferAddr) || cfg.transferToken == "" ||
 		cfg.transferToken == cfg.authToken || cfg.transferToken == os.Getenv("WHATSAPP_MCP_TRANSFER_TOKEN")) {
 		return cfg, errors.New("serve: -transfer-addr requires a literal loopback address and a distinct WHATSAPP_MCP_TRANSFER_BACKEND_TOKEN")
 	}
