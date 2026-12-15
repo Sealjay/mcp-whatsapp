@@ -20,6 +20,8 @@ scripts/mdtest-parity.sh  whatsmeow API drift canary
 
 The binary is `bin/whatsapp-mcp`. Data lives under `./store/` (override with `-store DIR`). Keep `messages.db`, `whatsapp.db` (session) and `send-ledger.key` (created on the first keyed send) together. Never reset a live store for testing. Rebuilding loses cache history and duplicate-send protection. See [Last resort: rebuild the local store](README.md#last-resort-rebuild-the-local-store).
 
+`internal/store/schema.go` owns the cache table registry and `PRAGMA user_version`. Change the schema with a versioned, transactional migration; keep the account-ownership check in step with the registry. Test upgrading a populated older cache and reopening it without rerunning the migration. Keep send-attempt writes on `sendLedger`, its separate `_synchronous=FULL` pool.
+
 ## Subcommands
 
 - `login` pairs the device via QR (or `-phone` for a pairing code) and writes the session to `store/whatsapp.db`.
