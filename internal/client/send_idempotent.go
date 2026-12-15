@@ -154,11 +154,7 @@ func (c *Client) SendWithClientMessageID(ctx context.Context, recipient, message
 		return SendResult{Success: true, Outcome: sendOutcomeConfirmed, ID: messageID, Message: "WhatsApp confirmed the send but the retry record could not be updated. Do not resend. A retry may report unknown."}
 	}
 	if markChatRead && ctx.Err() == nil && c.sessionStillCurrent(ctx, wa, owner) {
-		markRead := c.keyedMarkChatRead
-		if markRead == nil {
-			markRead = c.markChatRead
-		}
-		_, _ = markRead(ctx, wa, chat.String(), 50)
+		_, _ = c.markChatRead(ctx, wa, chat.String(), 50)
 	}
 	return SendResult{
 		Success: true,

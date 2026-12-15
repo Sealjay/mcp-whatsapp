@@ -54,15 +54,9 @@ type Client struct {
 	backfill        backfillGate
 	deviceContainer *sqlstore.Container
 	pairOwner
-	// wa can change at pairing handoff; read it through waClient.
-	// waMu guards wa, handlerID and handlerInstalled.
-	wa               *whatsmeow.Client
-	waMu             sync.RWMutex
-	backend          waBackend // belongs to wa; swapped with it under waMu
+	sessionBinding
 	store            *store.Store
 	log              waLog.Logger
-	handlerID        uint32
-	handlerInstalled bool
 	allowedMediaRoot string
 	redactor         *security.Redactor
 	limiter          *ratelimit.Limiter
@@ -75,16 +69,11 @@ type Client struct {
 	// defaultMediaRetryTimeout when positive.
 	mediaRetries      mediaRetryRegistry
 	mediaRetryTimeout time.Duration
-	// Speech-to-text (see transcribe.go). transcribeFn is a test seam.
-	transcribeCfg     transcribe.Config
-	transcribeFn      func(ctx context.Context, cfg transcribe.Config, name string, data []byte, language string) (transcribe.Result, error)
-	transcribeOnce    sync.Once
-	transcribeSlots   chan struct{}
+	speech            transcriptionService
 	mediaOnce         sync.Once
 	mediaFiles        mediaPublisher
 	mediaSlots        chan struct{}
 	archive           *mediaArchive
-	keyedMarkChatRead func(context.Context, *whatsmeow.Client, string, int) (int, error)
 	// linkPreview builds link previews for text sends; nil disables them.
 	linkPreview *linkPreviewer
 }
@@ -208,7 +197,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	wa := newWAClient(device, logger, redactor, cfg.LabelsEnabled)
 
 	c := &Client{
-		wa: wa, backend: sdkBackend{wa},
+		sessionBinding:   sessionBinding{wa: wa, backend: sdkBackend{wa}},
 		deviceContainer:  container,
 		store:            cfg.Store,
 		log:              logger,
@@ -217,7 +206,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		limiter:          limiter,
 		labelsEnabled:    cfg.LabelsEnabled,
 		status:           ConnectionStatus{State: "disconnected", Since: time.Now().UTC()},
-		transcribeCfg:    cfg.Transcription,
+		speech:           transcriptionService{cfg: cfg.Transcription},
 	}
 	if cfg.LinkPreviewsEnabled {
 		c.linkPreview = newLinkPreviewer(security.IsPublicAddr)
@@ -229,7 +218,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 
 // waClient returns the current whatsmeow client. Use it instead of reading
 // c.wa, which RebindAfterPairing may replace while other goroutines run.
-func (c *Client) waClient() *whatsmeow.Client {
+func (c *sessionBinding) waClient() *whatsmeow.Client {
 	c.waMu.RLock()
 	defer c.waMu.RUnlock()
 	return c.wa
@@ -339,7 +328,7 @@ func (c *Client) rebindDevice(device *wmstore.Device) {
 	c.replaceWAClient(newWAClient(device, c.log, c.redactor, c.labelsEnabled))
 }
 
-func (c *Client) replaceWAClient(next *whatsmeow.Client) {
+func (c *sessionBinding) replaceWAClient(next *whatsmeow.Client) {
 	c.waMu.Lock()
 	old := c.wa
 	handlerID, installed := c.handlerID, c.handlerInstalled

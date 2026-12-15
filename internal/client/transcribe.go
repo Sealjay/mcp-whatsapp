@@ -1,6 +1,8 @@
 package client
 
 import (
+	"sync"
+
 	"bytes"
 	"context"
 	"errors"
@@ -14,7 +16,7 @@ import (
 )
 
 // TranscriptionEnabled reports whether a speech-to-text service is configured.
-func (c *Client) TranscriptionEnabled() bool { return c.transcribeCfg.Enabled() }
+func (c *Client) TranscriptionEnabled() bool { return c.speech.cfg.Enabled() }
 
 // TranscribeAudio returns the transcript of a cached audio message, transcribing
 // it on first use and caching the result. The second return value is true when
@@ -26,7 +28,7 @@ func (c *Client) TranscriptionEnabled() bool { return c.transcribeCfg.Enabled() 
 func (c *Client) TranscribeAudio(ctx context.Context, messageID, chatJID, language string) (*store.Transcript, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Minute+15*time.Second)
 	defer cancel()
-	if !c.transcribeCfg.Enabled() {
+	if !c.speech.cfg.Enabled() {
 		return nil, false, transcribe.ErrNotConfigured
 	}
 	if strings.TrimSpace(messageID) == "" || strings.TrimSpace(chatJID) == "" {
@@ -42,10 +44,10 @@ func (c *Client) TranscribeAudio(ctx context.Context, messageID, chatJID, langua
 	}
 
 	// One transcription at a time: the service is typically CPU-bound.
-	c.transcribeOnce.Do(func() { c.transcribeSlots = make(chan struct{}, 1) })
+	c.speech.once.Do(func() { c.speech.slots = make(chan struct{}, 1) })
 	select {
-	case c.transcribeSlots <- struct{}{}:
-		defer func() { <-c.transcribeSlots }()
+	case c.speech.slots <- struct{}{}:
+		defer func() { <-c.speech.slots }()
 	case <-ctx.Done():
 		return nil, false, ctx.Err()
 	}
@@ -74,14 +76,14 @@ func (c *Client) TranscribeAudio(ctx context.Context, messageID, chatJID, langua
 		return nil, false, err
 	}
 
-	fn := c.transcribeFn
+	fn := c.speech.upload
 	if fn == nil {
 		fn = transcribe.Transcribe
 	}
 	if err := c.refuseDeletedForMe(ctx, messageID, chatJID); err != nil {
 		return nil, false, err
 	}
-	res, err := fn(ctx, c.transcribeCfg, dl.Path, data, language)
+	res, err := fn(ctx, c.speech.cfg, dl.Path, data, language)
 	if err != nil {
 		return nil, false, err
 	}
@@ -90,7 +92,7 @@ func (c *Client) TranscribeAudio(ctx context.Context, messageID, chatJID, langua
 		ChatJID:   chatJID,
 		Text:      res.Text,
 		Language:  res.Language,
-		Model:     c.transcribeCfg.Model,
+		Model:     c.speech.cfg.Model,
 		Duration:  res.Duration,
 	}
 	if err := c.store.PutTranscript(ctx, t); err != nil {
@@ -119,8 +121,16 @@ func (c *Client) checkAudioDuration(data []byte) error {
 	if err != nil {
 		return fmt.Errorf("analyze Ogg audio: %w", err)
 	}
-	if limit := c.transcribeCfg.MaxSecondsOrDefault(); uint64(secs) > uint64(limit) {
+	if limit := c.speech.cfg.MaxSecondsOrDefault(); uint64(secs) > uint64(limit) {
 		return fmt.Errorf("audio is %ds long; the transcription limit is %ds (WHATSAPP_MCP_TRANSCRIBE_MAX_SECONDS)", secs, limit)
 	}
 	return nil
+}
+
+// transcriptionService owns speech configuration, upload and concurrency.
+type transcriptionService struct {
+	cfg    transcribe.Config
+	upload func(ctx context.Context, cfg transcribe.Config, path string, data []byte, language string) (transcribe.Result, error)
+	once   sync.Once
+	slots  chan struct{}
 }
