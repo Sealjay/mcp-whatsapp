@@ -14,12 +14,10 @@ import (
 
 // listMessageColumns is the projection shared by ListMessages,
 // GetMessageContext and queryContextWindow.
-const listMessageColumns = "messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.media_type, messages.edited_at IS NOT NULL, messages.revoked_at, " +
+var listMessageColumns = "messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.media_type, messages.edited_at IS NOT NULL, messages.revoked_at, " +
 	"messages.quoted_message_id, messages.quoted_chat_jid, messages.quoted_sender_jid, messages.quoted_text" + `, EXISTS (
  SELECT 1 FROM deleted_for_me AS d WHERE d.message_id = messages.quoted_message_id AND (
-  d.chat_jid IN (messages.chat_jid, messages.quoted_chat_jid) OR
-  (substr(d.chat_jid, -4) = '@lid' AND '@s.whatsapp.net' IN (substr(messages.chat_jid, -15), substr(messages.quoted_chat_jid, -15))) OR
-  (substr(d.chat_jid, -15) = '@s.whatsapp.net' AND '@lid' IN (substr(messages.chat_jid, -4), substr(messages.quoted_chat_jid, -4)))
+  ` + deletedChatMatch + ` OR (` + strings.ReplaceAll(deletedChatMatch, "messages.chat_jid", "COALESCE(messages.quoted_chat_jid, '')") + `)
  )
 )` + ", " + readEvidenceChats
 

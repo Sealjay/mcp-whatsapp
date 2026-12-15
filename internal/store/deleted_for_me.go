@@ -19,16 +19,19 @@ import (
 // ErrDeletedForMe is returned by reads that refuse a message deleted for me.
 var ErrDeletedForMe = errors.New("message was deleted for me on this account")
 
-// A pending deletion in the opposite direct-chat namespace is ambiguous
-// until its alias is known. Suppress that candidate even when the mapping
-// arrived after both the deletion and message. Group IDs stay chat-scoped.
+// A same-ID marker in the opposite direct namespace is ambiguous. Only
+// discount it when its other address was recorded at deletion time AND
+// the current map proves that the two chats are different.
+const deletedChatMatch = `(d.chat_jid = messages.chat_jid OR (
+ ((substr(d.chat_jid, -4) = '@lid' AND substr(messages.chat_jid, -15) = '@s.whatsapp.net') OR
+  (substr(d.chat_jid, -15) = '@s.whatsapp.net' AND substr(messages.chat_jid, -4) = '@lid'))
+ AND NOT EXISTS (SELECT 1 FROM deleted_for_me AS paired
+  WHERE paired.message_id=d.message_id AND paired.deleted_at=d.deleted_at
+    AND paired.chat_jid=distinct_alias(d.chat_jid, messages.chat_jid))
+))`
+
 const visibleMessage = `messages.deleted_for_me_at IS NULL AND NOT EXISTS (
- SELECT 1 FROM deleted_for_me AS d WHERE d.message_id = messages.id AND (
-  d.chat_jid = messages.chat_jid OR
-  (substr(d.chat_jid, -4) = '@lid' AND substr(messages.chat_jid, -15) = '@s.whatsapp.net') OR
-  (substr(d.chat_jid, -15) = '@s.whatsapp.net' AND substr(messages.chat_jid, -4) = '@lid')
- )
-)`
+ SELECT 1 FROM deleted_for_me AS d WHERE d.message_id = messages.id AND ` + deletedChatMatch + `)`
 
 // JIDForms returns jid and, when the local PN/LID map knows it, the other
 // address of the same user or direct chat (its LID for a phone-number JID,
@@ -75,6 +78,17 @@ func (s *Store) MarkDeletedForMe(ctx context.Context, chatJID, id string, delete
 		return 0, fmt.Errorf("mark deleted for me: %w", err)
 	}
 	defer tx.Rollback()
+	// A replay may be the first event with both addresses available. Give
+	// the new marker the original time so the pair is recognised on reads.
+	if len(forms) == 2 {
+		var first time.Time
+		err := tx.QueryRowContext(ctx, `SELECT deleted_at FROM deleted_for_me WHERE message_id=? AND chat_jid IN (?,?) ORDER BY deleted_at LIMIT 1`, id, forms[0], forms[1]).Scan(&first)
+		if err == nil {
+			deletedAt = first
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return 0, err
+		}
+	}
 	args := []any{deletedAt, id}
 	for _, form := range forms {
 		if _, err := tx.ExecContext(ctx, `

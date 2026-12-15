@@ -15,8 +15,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	_ "github.com/mattn/go-sqlite3"
 )
 
 // ChmodBestEffort tightens a path's permissions but tolerates filesystems that
@@ -133,10 +131,8 @@ func Open(dir string) (*Store, error) {
 	msgPath := filepath.Join(dir, "messages.db")
 	waPath := filepath.Join(dir, "whatsapp.db")
 
-	db, err := sql.Open("sqlite3", "file:"+msgPath+"?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000")
-	if err != nil {
-		return nil, fmt.Errorf("open messages db: %w", err)
-	}
+	s := &Store{dir: dir}
+	db := s.openMessages("file:" + msgPath + "?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000")
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
@@ -184,7 +180,10 @@ func Open(dir string) (*Store, error) {
 		return nil, fmt.Errorf("chmod whatsapp.db: %w", err)
 	}
 
-	return &Store{db: db, sendLedger: sendLedger, sendLedgerKey: sync.OnceValues(func() ([32]byte, error) { return boundSendLedgerKey(dir, sendLedger) }), whatsmeowDB: waDB, dir: dir}, nil
+	s.sendLedger = sendLedger
+	s.sendLedgerKey = sync.OnceValues(func() ([32]byte, error) { return boundSendLedgerKey(dir, sendLedger) })
+	s.db, s.whatsmeowDB = db, waDB
+	return s, nil
 }
 
 // DB returns the underlying message database handle (tests only).
