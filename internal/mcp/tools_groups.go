@@ -14,7 +14,7 @@ import (
 func (s *Server) registerGroupTools() {
 	s.registerCreateGroup()
 	s.registerLeaveGroup()
-	s.registerListGroups()
+	s.registerListGroups(s.client.ListJoinedGroups)
 	s.registerGetGroupInfo()
 	s.registerUpdateGroupParticipants()
 	s.registerSetGroupName()
@@ -79,18 +79,26 @@ func (s *Server) registerLeaveGroup() {
 	}))
 }
 
-func (s *Server) registerListGroups() {
+func (s *Server) registerListGroups(list func(context.Context) (string, error)) {
 	tool := mcp.NewTool("list_groups",
-		mcp.WithDescription("List every WhatsApp group the paired user is currently a member of, fetched live from WhatsApp. Read-only; no side effects. Use get_group_info for detailed metadata about one specific group. Returns a JSON array of group-info objects (each with JID, subject, participants, settings, and so on)."),
+		mcp.WithDescription("List the paired user's current groups from WhatsApp, limited to allowed chats when configured. This read-only call may refresh local group data; use get_group_info to inspect one group. Returns a JSON array of group metadata with JIDs, subjects, participants and settings."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
 	s.mcp.AddTool(tool, func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		js, err := s.client.ListJoinedGroups(ctx)
+		js, err := list(ctx)
 		if err != nil {
+			if s.allow != nil {
+				return mcp.NewToolResultError("could not list joined groups"), nil
+			}
 			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if s.allow != nil {
+			if js, err = s.filterGroupsJSON(ctx, js); err != nil {
+				return mcp.NewToolResultError("could not filter joined groups"), nil
+			}
 		}
 		return mcp.NewToolResultText(js), nil
 	})
@@ -116,6 +124,14 @@ func (s *Server) registerGetGroupInfo() {
 		js, err := s.client.GetGroupInfoJSON(ctx, a.ChatJID)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if s.allow != nil {
+			var group map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(js), &group); err != nil {
+				return mcp.NewToolResultError("could not filter group metadata"), nil
+			}
+			hideOutsideGroupParent(group, s.allow.Set(ctx))
+			return resultJSON(group)
 		}
 		return mcp.NewToolResultText(js), nil
 	}))
@@ -152,7 +168,7 @@ func (s *Server) registerUpdateGroupParticipants() {
 			return mcp.NewToolResultError("participants: required"), nil
 		}
 		report, err := s.client.UpdateGroupParticipants(ctx, a.ChatJID, a.Participants, a.Action, client.ParticipantUpdateOptions{
-			SendInvite:    a.SendInvite == nil || *a.SendInvite,
+			SendInvite:    s.allow == nil && (a.SendInvite == nil || *a.SendInvite),
 			InviteMessage: a.InviteMessage,
 		})
 		return toolResult(report, err)

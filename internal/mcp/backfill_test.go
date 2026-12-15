@@ -91,13 +91,14 @@ func TestBackfillWorkflow(t *testing.T) {
 func TestBackfillBoundsAndRefusals(t *testing.T) {
 	const chat = "15550000001@s.whatsapp.net"
 	a := listMessagesArgs{ChatJID: chat}
+	oneMatch := []store.Message{{ChatJID: chat}}
 	cases := []listMessagesArgs{{}, {ChatJID: "invalid"}, {ChatJID: chat, Query: "x"}, {ChatJID: chat, After: "x"}, {ChatJID: chat, Before: "x"}, {ChatJID: chat, SenderPhoneNumber: "x"}, {ChatJID: chat, Cursor: "x"}, {ChatJID: chat, Page: 1}}
 	for _, bad := range cases {
 		s := &Server{backfillSend: func(context.Context, string, int) (client.HistorySyncOutcome, error) {
 			t.Fatal("unexpected send")
 			return client.HistorySyncRefused, nil
 		}}
-		if got := s.autoBackfill(context.Background(), bad, 20, 1); !strings.Contains(got, "not requested") {
+		if got := s.autoBackfill(context.Background(), bad, 20, oneMatch); !strings.Contains(got, "not requested") {
 			t.Fatal(got)
 		}
 	}
@@ -107,24 +108,24 @@ func TestBackfillBoundsAndRefusals(t *testing.T) {
 		}
 		return client.HistorySyncRefused, errors.New("offline")
 	}}
-	if got := s.autoBackfill(context.Background(), a, 100, 0); !strings.Contains(got, "no cached anchor") {
+	if got := s.autoBackfill(context.Background(), a, 100, nil); !strings.Contains(got, "no cached anchor") {
 		t.Fatal(got)
 	}
-	if got := s.autoBackfill(context.Background(), a, 100, 100); !strings.Contains(got, "page is full") {
+	if got := s.autoBackfill(context.Background(), a, 100, make([]store.Message, 100)); !strings.Contains(got, "page is full") {
 		t.Fatal(got)
 	}
 	for i := 0; i < 2; i++ {
-		if got := s.autoBackfill(context.Background(), a, 100, 1); !strings.Contains(got, "offline") {
+		if got := s.autoBackfill(context.Background(), a, 100, oneMatch); !strings.Contains(got, "offline") {
 			t.Fatal(got)
 		}
 	}
 	s.backfillSend = func(context.Context, string, int) (client.HistorySyncOutcome, error) {
 		return client.HistorySyncAttempted, errors.New("uncertain")
 	}
-	if got := s.autoBackfill(context.Background(), a, 20, 1); !strings.Contains(got, "outcome unknown") {
+	if got := s.autoBackfill(context.Background(), a, 20, oneMatch); !strings.Contains(got, "outcome unknown") {
 		t.Fatal(got)
 	}
-	if got := s.autoBackfill(context.Background(), listMessagesArgs{ChatJID: "42@lid"}, 20, 1); !strings.Contains(got, "cooldown") {
+	if got := s.autoBackfill(context.Background(), listMessagesArgs{ChatJID: "42@lid"}, 20, oneMatch); !strings.Contains(got, "cooldown") {
 		t.Fatal(got)
 	}
 }
@@ -138,13 +139,14 @@ func TestBackfillConcurrent(t *testing.T) {
 		<-release
 		return client.HistorySyncAttempted, nil
 	}}
+	oneMatch := []store.Message{{ID: "synthetic-anchor"}}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		s.autoBackfill(context.Background(), listMessagesArgs{ChatJID: "1@s.whatsapp.net"}, 20, 1)
+		s.autoBackfill(context.Background(), listMessagesArgs{ChatJID: "1@s.whatsapp.net"}, 20, oneMatch)
 	}()
 	<-entered
-	got := s.autoBackfill(context.Background(), listMessagesArgs{ChatJID: "2@lid"}, 20, 1)
+	got := s.autoBackfill(context.Background(), listMessagesArgs{ChatJID: "2@lid"}, 20, oneMatch)
 	close(release)
 	wg.Wait()
 	if !strings.Contains(got, "cooldown") {

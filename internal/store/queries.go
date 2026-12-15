@@ -28,10 +28,13 @@ const listMessageColumns = "messages.timestamp, messages.sender, chats.name, mes
 // to 20 when <= 0. Page is the legacy offset; Cursor (the opaque value from a
 // previous ListMessagesPage) takes precedence over it when set.
 type ListMessagesParams struct {
-	After          time.Time
-	Before         time.Time
-	SenderPhone    string
-	ChatJID        string
+	After       time.Time
+	Before      time.Time
+	SenderPhone string
+	ChatJID     string
+	// ChatJIDs, when non-nil, restricts results to these chats (an allowlist).
+	// An empty non-nil slice matches nothing.
+	ChatJIDs       []string
 	Query          string
 	Limit          int
 	Page           int
@@ -85,6 +88,11 @@ func (s *Store) ListMessagesPage(ctx context.Context, params ListMessagesParams)
 	if params.ChatJID != "" {
 		whereClauses = append(whereClauses, "messages.chat_jid = ?")
 		args = append(args, params.ChatJID)
+	}
+	if params.ChatJIDs != nil {
+		clause, inArgs := chatJIDsInClause("messages.chat_jid", params.ChatJIDs)
+		whereClauses = append(whereClauses, clause)
+		args = append(args, inArgs...)
 	}
 	if params.Query != "" {
 		whereClauses = append(whereClauses, "LOWER(messages.content) LIKE LOWER(?)")
@@ -174,7 +182,7 @@ func (s *Store) ListMessagesPage(ctx context.Context, params ListMessagesParams)
 	return expanded, next, nil
 }
 
-func listChatsSQL(hasQuery, includeLastMessage bool, sortBy string) string {
+func listChatsSQL(where string, includeLastMessage bool, sortBy string) string {
 	orderCol := "last_message_time DESC"
 	if sortBy == "name" {
 		orderCol = "name"
@@ -183,9 +191,7 @@ func listChatsSQL(hasQuery, includeLastMessage bool, sortBy string) string {
 	var b strings.Builder
 	if !includeLastMessage {
 		b.WriteString(chatSelectSQL("chats", false))
-		if hasQuery {
-			b.WriteString(" WHERE (LOWER(chats.name) LIKE LOWER(?) OR chats.jid LIKE ?)")
-		}
+		b.WriteString(where)
 		b.WriteString(" ORDER BY chats." + orderCol + ", chats.jid")
 		b.WriteString(" LIMIT ? OFFSET ?")
 		return b.String()
@@ -195,9 +201,7 @@ func listChatsSQL(hasQuery, includeLastMessage bool, sortBy string) string {
 	// latest-message lookup runs only for the returned page rather than every
 	// matching chat in the store.
 	b.WriteString("WITH page_chats AS (SELECT jid, name, last_message_time FROM chats")
-	if hasQuery {
-		b.WriteString(" WHERE (LOWER(name) LIKE LOWER(?) OR jid LIKE ?)")
-	}
+	b.WriteString(where)
 	b.WriteString(" ORDER BY " + orderCol + ", jid")
 	b.WriteString(" LIMIT ? OFFSET ?) ")
 	b.WriteString(chatSelectFromSQL("page_chats c", "c", true))
@@ -205,8 +209,27 @@ func listChatsSQL(hasQuery, includeLastMessage bool, sortBy string) string {
 	return b.String()
 }
 
+// chatJIDsInClause builds "<col> IN (?, …)" for jids; an empty list yields a
+// clause that matches nothing.
+func chatJIDsInClause(col string, jids []string) (string, []any) {
+	if len(jids) == 0 {
+		return "0", nil
+	}
+	args := make([]any, len(jids))
+	for i, j := range jids {
+		args[i] = j
+	}
+	return col + " IN (" + strings.TrimSuffix(strings.Repeat("?,", len(jids)), ",") + ")", args
+}
+
 // ListChats returns chats matching query. sortBy is "last_active" (default) or "name".
 func (s *Store) ListChats(ctx context.Context, query string, limit, page int, includeLastMessage bool, sortBy string) ([]Chat, error) {
+	return s.ListChatsIn(ctx, nil, query, limit, page, includeLastMessage, sortBy)
+}
+
+// ListChatsIn is ListChats restricted to the chats in jids when jids is
+// non-nil (an empty non-nil slice matches nothing).
+func (s *Store) ListChatsIn(ctx context.Context, jids []string, query string, limit, page int, includeLastMessage bool, sortBy string) ([]Chat, error) {
 	if limit <= 0 {
 		limit = 20
 	}
@@ -214,13 +237,26 @@ func (s *Store) ListChats(ctx context.Context, query string, limit, page int, in
 		page = 0
 	}
 
-	var args []any
+	var (
+		args  []any
+		where []string
+	)
 	if query != "" {
+		where = append(where, "(LOWER(chats.name) LIKE LOWER(?) OR chats.jid LIKE ?)")
 		args = append(args, "%"+query+"%", "%"+query+"%")
+	}
+	if jids != nil {
+		clause, inArgs := chatJIDsInClause("chats.jid", jids)
+		where = append(where, clause)
+		args = append(args, inArgs...)
+	}
+	filter := ""
+	if len(where) > 0 {
+		filter = " WHERE " + strings.Join(where, " AND ")
 	}
 	args = append(args, limit, page*limit)
 
-	rows, err := s.db.QueryContext(ctx, listChatsSQL(query != "", includeLastMessage, sortBy), args...)
+	rows, err := s.db.QueryContext(ctx, listChatsSQL(filter, includeLastMessage, sortBy), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list chats: %w", err)
 	}
@@ -264,15 +300,26 @@ func (s *Store) GetChat(ctx context.Context, jid string, includeLastMessage bool
 // ordered by name, jid. Address-book names win over chat names, which for
 // 1:1 chats are often just the bare phone number.
 func (s *Store) SearchContacts(ctx context.Context, query string) ([]Contact, error) {
+	return s.SearchContactsIn(ctx, query, nil)
+}
+
+func (s *Store) SearchContactsIn(ctx context.Context, query string, jids []string) ([]Contact, error) {
 	pattern := "%" + query + "%"
+	filter := ""
+	args := []any{pattern, pattern}
+	if jids != nil {
+		clause, values := chatJIDsInClause("jid", jids)
+		filter = " AND " + clause
+		args = append(args, values...)
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT DISTINCT jid, name
 		FROM chats
 		WHERE (LOWER(name) LIKE LOWER(?) OR LOWER(jid) LIKE LOWER(?))
 		  AND jid NOT LIKE '%@g.us'
-		  AND jid NOT LIKE '%@lid'
+		  AND jid NOT LIKE '%@lid'`+filter+`
 		ORDER BY name, jid
-		LIMIT 50`, pattern, pattern)
+		LIMIT 50`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("search contacts: %w", err)
 	}
@@ -297,7 +344,7 @@ func (s *Store) SearchContacts(ctx context.Context, query string) ([]Contact, er
 
 	// Merge in address-book matches (issue #21: saved names live in
 	// whatsmeow_contacts, not chats).
-	names := s.searchContactNames(pattern)
+	names := s.searchContactNames(pattern, jids)
 	seen := make(map[string]bool, len(result))
 	for i, c := range result {
 		seen[c.JID] = true
@@ -329,7 +376,18 @@ func (s *Store) SearchContacts(ctx context.Context, query string) ([]Contact, er
 // not globally, so an ID cached in more than one conversation is an error
 // rather than an arbitrary pick.
 func (s *Store) GetMessageContext(ctx context.Context, messageID string, before, after int) (*MessageContext, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT chat_jid FROM messages WHERE id = ? AND "+visibleMessage+" ORDER BY chat_jid", messageID)
+	return s.GetMessageContextIn(ctx, messageID, before, after, nil)
+}
+
+func (s *Store) GetMessageContextIn(ctx context.Context, messageID string, before, after int, jids []string) (*MessageContext, error) {
+	filter := ""
+	args := []any{messageID}
+	if jids != nil {
+		clause, values := chatJIDsInClause("chat_jid", jids)
+		filter = " AND " + clause
+		args = append(args, values...)
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT chat_jid FROM messages WHERE id = ? AND "+visibleMessage+filter+" ORDER BY chat_jid", args...)
 	if err != nil {
 		return nil, err
 	}

@@ -10,6 +10,10 @@ import (
 // FormatMessage renders a single message in the legacy textual format expected
 // by downstream Claude clients.
 func (s *Store) FormatMessage(ctx context.Context, m Message, showChatInfo bool) string {
+	return s.formatMessage(ctx, m, showChatInfo, true)
+}
+
+func (s *Store) formatMessage(ctx context.Context, m Message, showChatInfo, resolveNames bool) string {
 	var b strings.Builder
 
 	b.WriteString("[")
@@ -38,10 +42,10 @@ func (s *Store) FormatMessage(ctx context.Context, m Message, showChatInfo bool)
 		contentPrefix = "[" + m.MediaType + " - Message ID: " + m.ID + " - Chat JID: " + m.ChatJID + "] "
 	}
 
-	var senderName string
+	senderName := m.Sender
 	if m.IsFromMe {
 		senderName = "Me"
-	} else {
+	} else if resolveNames {
 		senderName = s.GetSenderName(ctx, m.Sender)
 	}
 
@@ -105,12 +109,22 @@ func formatMessageContent(content string, edited, revoked bool, revokedAt *time.
 // FormatMessagesList renders a slice of messages. Returns the literal string
 // "No messages to display." when the slice is empty.
 func (s *Store) FormatMessagesList(ctx context.Context, msgs []Message, showChatInfo bool) string {
+	return s.formatMessagesList(ctx, msgs, showChatInfo, true)
+}
+
+// FormatScopedMessagesList uses only participant identifiers already present
+// in the messages, avoiding lookups in contacts and other chats.
+func (s *Store) FormatScopedMessagesList(ctx context.Context, msgs []Message, showChatInfo bool) string {
+	return s.formatMessagesList(ctx, msgs, showChatInfo, false)
+}
+
+func (s *Store) formatMessagesList(ctx context.Context, msgs []Message, showChatInfo, resolveNames bool) string {
 	if len(msgs) == 0 {
 		return "No messages to display."
 	}
 	var b strings.Builder
 	for _, m := range msgs {
-		b.WriteString(s.FormatMessage(ctx, m, showChatInfo))
+		b.WriteString(s.formatMessage(ctx, m, showChatInfo, resolveNames))
 	}
 	return b.String()
 }

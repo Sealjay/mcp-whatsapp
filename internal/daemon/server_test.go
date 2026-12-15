@@ -352,3 +352,37 @@ func TestMCPDeadlineMiddleware(t *testing.T) {
 		}
 	}
 }
+
+func TestAllowlistDisablesPairing(t *testing.T) {
+	unpaired := newFakePairDriver(false)
+	s, err := New(Config{Addr: "127.0.0.1:0", Driver: unpaired, DisablePairing: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Run(context.Background()); err == nil || unpaired.starts.Load() != 0 {
+		t.Fatalf("unpaired startup: %v", err)
+	}
+	paired := newFakePairDriver(true)
+	s, err = New(Config{Addr: "127.0.0.1:0", Driver: paired, DisablePairing: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	s.mountPairing(mux)
+	for _, path := range []string{"/pair", "/pair/qr.png", "/pair/code", "/pair/logout"} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("%s: status %d", path, w.Code)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := s.bootDriver(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.onLoggedOut()()
+	if paired.starts.Load() != 0 {
+		t.Fatal("pairing restarted")
+	}
+}
