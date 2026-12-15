@@ -42,7 +42,6 @@ type pairPageData struct {
 // resetter is the dependency `handlePairReset` needs. Production wiring
 // satisfies it via *client.Client; tests substitute a fake.
 type resetter interface {
-	PairingError() error
 	Logout(ctx context.Context) error
 }
 
@@ -167,7 +166,7 @@ func (h *pairHandlers) handlePairPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	data.Expired = h.flow.cache.Expired()
-	if err := h.reset.PairingError(); err != nil {
+	if err := h.flow.pairingError(); err != nil {
 		data.PairingError = err.Error()
 	}
 	if err := pairTmpl.Execute(w, data); err != nil {

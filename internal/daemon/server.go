@@ -26,20 +26,12 @@ const (
 // satisfies this via *client.Client. Tests substitute a fake.
 type Driver interface {
 	IsConnected() bool
-	MCPUnavailable() bool
-	PairingError() error
-	PairPhone(context.Context, string) (string, error)
 	IsLoggedIn() bool
-	// StartPairing begins an unpaired session. onQR is invoked every time
-	// whatsmeow emits a new pairing code. onSuccess is invoked once
-	// pairing succeeds. onExpired is invoked if the session ends without
-	// pairing (WhatsApp closes an unused session once its QR codes run out,
-	// or the socket dropped); a new StartPairing call is needed after it.
-	StartPairing(ctx context.Context, onQR func(code string), onSuccess func(), onExpired func()) error
+	NewCandidate(context.Context) (Candidate, error)
 	// Connect attaches event handlers (including LoggedOut) on an already-
 	// paired session. onLoggedOut fires when the remote device revokes the
 	// session.
-	Connect(ctx context.Context, onLoggedOut func()) error
+	Connect(ctx context.Context, adopted bool, onLoggedOut func()) error
 	Logout(ctx context.Context) error
 	Disconnect()
 }
@@ -143,7 +135,7 @@ func (s *Server) Run(ctx context.Context) error {
 			http.Error(w, "mcp not mounted", http.StatusServiceUnavailable)
 		})
 	}
-	mcp = mcpAvailabilityMiddleware(mcp, s.cfg.Driver)
+	mcp = mcpAvailabilityMiddleware(mcp, s.flow)
 	mountMCP(mux, mcp)
 
 	ln, err := net.Listen("tcp", s.cfg.Addr)
@@ -175,6 +167,8 @@ func (s *Server) Run(ctx context.Context) error {
 
 	close(s.listenerOK)
 
+	defer s.cfg.Driver.Disconnect()
+	defer s.flow.stop()
 	// Drive the pairing state machine.
 	if err := s.bootDriver(ctx); err != nil {
 		_ = httpSrv.Shutdown(context.Background())
@@ -186,7 +180,6 @@ func (s *Server) Run(ctx context.Context) error {
 	case <-ctx.Done():
 	case err := <-listenErrCh:
 		if err != nil && err != http.ErrServerClosed {
-			s.cfg.Driver.Disconnect()
 			return fmt.Errorf("http listen: %w", err)
 		}
 	}
@@ -194,7 +187,6 @@ func (s *Server) Run(ctx context.Context) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
-	s.cfg.Driver.Disconnect()
 	return nil
 }
 
@@ -202,7 +194,7 @@ func (s *Server) mountPairing(mux *http.ServeMux) {
 	if s.cfg.DisablePairing {
 		return
 	}
-	handlers := newPairHandlers(s.flow, s.cfg.Driver, s.cfg.Driver)
+	handlers := newPairHandlers(s.flow, s.cfg.Driver, s.flow)
 	handlers.mount(mux)
 }
 
@@ -221,13 +213,13 @@ func (s *Server) bootDriver(ctx context.Context) error {
 	}
 	onPairSuccess := func() {
 		// Transition into Connect to install the LoggedOut handler.
-		_ = s.cfg.Driver.Connect(ctx, s.onLoggedOut())
+		_ = s.cfg.Driver.Connect(ctx, true, s.onLoggedOut())
 	}
 
 	if s.cfg.Driver.IsLoggedIn() {
 		s.flow.setPaired()
 		s.flow.bind(ctx, onPairSuccess)
-		return s.cfg.Driver.Connect(ctx, s.onLoggedOut())
+		return s.cfg.Driver.Connect(ctx, false, s.onLoggedOut())
 	}
 	s.flow.bind(ctx, onPairSuccess)
 	return s.flow.start()
@@ -309,9 +301,9 @@ func authMiddleware(next http.Handler, token string) http.Handler {
 	})
 }
 
-func mcpAvailabilityMiddleware(next http.Handler, driver Driver) http.Handler {
+func mcpAvailabilityMiddleware(next http.Handler, flow *pairFlow) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if driver.MCPUnavailable() {
+		if flow.blocked() {
 			http.Error(w, "MCP unavailable while store ownership is unverified", http.StatusServiceUnavailable)
 			return
 		}

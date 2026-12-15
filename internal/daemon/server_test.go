@@ -42,7 +42,7 @@ func newFakePairDriver(initiallyLoggedIn bool) *fakePairDriver {
 
 func (f *fakePairDriver) IsLoggedIn() bool { return f.loggedIn }
 
-func (f *fakePairDriver) StartPairing(ctx context.Context, onQR func(string), onSuccess func(), onExpired func()) error {
+func (f *fakePairDriver) Start(ctx context.Context, onQR func(string), onSuccess func(), onExpired func(error)) error {
 	f.starts.Add(1)
 	f.qrSeen.Store(false)
 	if f.startErr != nil {
@@ -62,7 +62,7 @@ func (f *fakePairDriver) StartPairing(ctx context.Context, onQR func(string), on
 				return
 			case <-f.expCh:
 				f.qrSeen.Store(false)
-				onExpired()
+				onExpired(nil)
 				return
 			}
 		}
@@ -70,7 +70,7 @@ func (f *fakePairDriver) StartPairing(ctx context.Context, onQR func(string), on
 	return nil
 }
 
-func (f *fakePairDriver) Connect(ctx context.Context, onLoggedOut func()) error {
+func (f *fakePairDriver) Connect(ctx context.Context, _ bool, onLoggedOut func()) error {
 	f.connects.Add(1)
 	go func() {
 		select {
@@ -390,9 +390,10 @@ func TestAllowlistDisablesPairing(t *testing.T) {
 	}
 }
 
-func (f *fakePairDriver) IsConnected() bool    { return false }
-func (f *fakePairDriver) MCPUnavailable() bool { return false }
-func (f *fakePairDriver) PairingError() error  { return nil }
+func (f *fakePairDriver) IsConnected() bool { return false }
 func (f *fakePairDriver) PairPhone(context.Context, string) (string, error) {
 	return "", errors.New("phone pairing not supported")
 }
+
+func (f *fakePairDriver) NewCandidate(context.Context) (Candidate, error) { return f, nil }
+func (f *fakePairDriver) Accept(context.Context) error                    { return nil }
