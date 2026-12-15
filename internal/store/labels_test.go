@@ -9,11 +9,7 @@ import (
 // seed.sql (a frozen copy of the original schema) does not contain.
 func openLabelsStore(t *testing.T) *Store {
 	t.Helper()
-	s := openTestStore(t)
-	if _, err := s.db.Exec(labelsSchema); err != nil {
-		t.Fatalf("apply labels schema: %v", err)
-	}
-	return s
+	return openTestStore(t)
 }
 
 func TestLabels_EmptyFirstUse(t *testing.T) {

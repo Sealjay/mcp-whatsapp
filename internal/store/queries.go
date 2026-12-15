@@ -72,12 +72,12 @@ func (s *Store) ListMessagesPage(ctx context.Context, params ListMessagesParams)
 	)
 
 	if !params.After.IsZero() {
-		whereClauses = append(whereClauses, listMessageTimeKey+" > ?")
-		args = append(args, utcTimestampText(params.After)[:29])
+		whereClauses = append(whereClauses, "messages.timestamp > ?")
+		args = append(args, utcTimestampText(params.After))
 	}
 	if !params.Before.IsZero() {
-		whereClauses = append(whereClauses, listMessageTimeKey+" < ?")
-		args = append(args, utcTimestampText(params.Before)[:29])
+		whereClauses = append(whereClauses, "messages.timestamp < ?")
+		args = append(args, utcTimestampText(params.Before))
 	}
 	if params.SenderPhone != "" {
 		whereClauses = append(whereClauses, "messages.sender = ?")
@@ -103,10 +103,8 @@ func (s *Store) ListMessagesPage(ctx context.Context, params ListMessagesParams)
 		}
 		// Keyset predicate mirroring the ORDER BY below: resume strictly after
 		// the cursor position, with message ID and chat JID breaking timestamp ties.
-		whereClauses = append(whereClauses,
-			"("+listMessageTimeKey+" < ? OR ("+listMessageTimeKey+" = ? AND "+
-				"(messages.id < ? OR (messages.id = ? AND messages.chat_jid < ?))))")
-		args = append(args, utcTimestampText(ts)[:29], utcTimestampText(ts)[:29], id, id, chatJID)
+		whereClauses = append(whereClauses, "(messages.timestamp, messages.id, messages.chat_jid) < (?, ?, ?)")
+		args = append(args, utcTimestampText(ts), id, chatJID)
 	}
 
 	var b strings.Builder
@@ -118,7 +116,7 @@ func (s *Store) ListMessagesPage(ctx context.Context, params ListMessagesParams)
 	}
 	// Order on the normalised timestamp key with the message ID as a
 	// deterministic tie-breaker; fetch one extra row to detect a next page.
-	b.WriteString(" ORDER BY " + listMessageTimeKey + " DESC, messages.id DESC, messages.chat_jid DESC")
+	b.WriteString(" ORDER BY messages.timestamp DESC, messages.id DESC, messages.chat_jid DESC")
 	b.WriteString(" LIMIT ?")
 	args = append(args, limit+1)
 	if params.Cursor == "" {
@@ -816,11 +814,6 @@ func setRevoked(m *Message, revokedAt sql.NullTime) {
 		m.Revoked, m.RevokedAt = true, &at
 	}
 }
-
-// listMessageTimeKey normalises a stored timestamp into a fixed-width UTC
-// nanosecond key. Canonical rows already carry nine fractional digits; legacy
-// bare rows receive zero fractional digits through strftime.
-const listMessageTimeKey = "CASE WHEN length(messages.timestamp) >= 29 AND substr(messages.timestamp, 20, 1) = '.' THEN substr(messages.timestamp, 1, 29) ELSE strftime('%Y-%m-%d %H:%M:%S.000000000', messages.timestamp) END"
 
 // encodeCursor returns an opaque continuation cursor for the last message
 // returned on a page: its timestamp plus the message ID as the deterministic

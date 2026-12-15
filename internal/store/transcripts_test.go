@@ -7,9 +7,6 @@ import (
 
 func TestTranscripts_RoundTrip(t *testing.T) {
 	s := openTestStore(t)
-	if _, err := s.db.Exec(transcriptsSchema); err != nil {
-		t.Fatal(err)
-	}
 	ctx := context.Background()
 	if got, err := s.GetTranscript(ctx, "m1", "c1"); err != nil || got != nil {
 		t.Fatalf("missing: %+v %v", got, err)

@@ -83,8 +83,7 @@ func (c *Client) replayCalendarEventEdits(ctx context.Context, chat string) {
 }
 
 // replayCalendarEventEdit reports when a receipt can be dropped. A retry can
-// fill in missing keys or aliases. Applying a revision is idempotent if the
-// daemon stops between updating the cache and acknowledging its receipt.
+// fill in missing keys or aliases. Valid edits acknowledge their receipt atomically with the update.
 func (c *Client) replayCalendarEventEdit(ctx context.Context, pending store.PendingCalendarEventEdit) (bool, error) {
 	chat, chatErr := types.ParseJID(pending.ChatJID)
 	sender, senderErr := types.ParseJID(pending.SenderJID)
@@ -142,6 +141,5 @@ func (c *Client) replayCalendarEventEdit(ctx context.Context, pending store.Pend
 	if event == nil {
 		return true, nil
 	}
-	_, err = c.store.ApplyCalendarEventEdit(ctx, pending.ChatJID, key.GetID(), author, calendarEventText(content), *event, pending.Timestamp)
-	return err == nil, err
+	return false, c.store.CompleteCalendarEventEdit(ctx, pending, key.GetID(), author, calendarEventText(content), *event)
 }

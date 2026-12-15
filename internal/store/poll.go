@@ -250,27 +250,21 @@ func (s *Store) QueuePendingPollVote(ctx context.Context, vote PendingPollVote) 
 		return nil, 0, err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO pending_poll_votes
-		(owner_jid, chat_jid, sender_jid, message_id, timestamp, received_at, payload)
-		VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+	_, err = tx.ExecContext(ctx, `INSERT INTO pending_envelopes
+		(kind,owner_jid, chat_jid, sender_jid, message_id, timestamp, received_at, payload)
+		VALUES ('poll', ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
 		vote.OwnerJID, vote.ChatJID, vote.SenderJID, vote.MessageID,
 		utcTimestampText(vote.Timestamp), utcTimestampText(vote.ReceivedAt), vote.Payload)
 	if err != nil {
 		return nil, 0, err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT sender_jid, timestamp, received_at, payload FROM pending_poll_votes
-		WHERE owner_jid = ? AND chat_jid = ? AND message_id = ?`,
+	err = tx.QueryRowContext(ctx, `SELECT sender_jid, timestamp, received_at, payload FROM pending_envelopes
+		WHERE kind='poll' AND owner_jid = ? AND chat_jid = ? AND message_id = ?`,
 		vote.OwnerJID, vote.ChatJID, vote.MessageID).Scan(&vote.SenderJID, &vote.Timestamp, &vote.ReceivedAt, &vote.Payload)
 	if err != nil {
 		return nil, 0, err
 	}
-	result, err := tx.ExecContext(ctx, `DELETE FROM pending_poll_votes WHERE rowid IN
-		(SELECT rowid FROM pending_poll_votes ORDER BY received_at, rowid
-		 LIMIT MAX(0, (SELECT COUNT(*) FROM pending_poll_votes) - 1000))`)
-	if err != nil {
-		return nil, 0, err
-	}
-	evicted, err := result.RowsAffected()
+	evicted, err := trimPending(ctx, tx, "poll", vote.OwnerJID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -334,7 +328,7 @@ func (s *Store) ResolvePollChat(ctx context.Context, pollID, observedChatJID str
 func (s *Store) PendingPollVotes(ctx context.Context, ownerJID string, chatJIDs []string) ([]PendingPollVote, error) {
 	args := []any{ownerJID}
 	query := `SELECT owner_jid, chat_jid, sender_jid, message_id, timestamp, received_at, payload
-		FROM pending_poll_votes WHERE owner_jid = ?`
+		FROM pending_envelopes WHERE kind='poll' AND owner_jid = ?`
 	if len(chatJIDs) > 0 {
 		chats := make(map[string]bool)
 		for _, chat := range chatJIDs {
@@ -367,8 +361,8 @@ func (s *Store) PendingPollVotes(ctx context.Context, ownerJID string, chatJIDs 
 	return votes, rows.Err()
 }
 
-const dropPendingPollVoteSQL = `DELETE FROM pending_poll_votes
-	WHERE owner_jid = ? AND chat_jid = ? AND message_id = ? AND received_at = ?`
+const dropPendingPollVoteSQL = `DELETE FROM pending_envelopes
+	WHERE kind='poll' AND owner_jid = ? AND chat_jid = ? AND message_id = ? AND received_at = ?`
 
 // DropPendingPollVote removes only the supplied receipt, not a later reinsert.
 func (s *Store) DropPendingPollVote(ctx context.Context, pending PendingPollVote) error {
