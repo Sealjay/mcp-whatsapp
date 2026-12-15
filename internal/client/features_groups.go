@@ -75,40 +75,32 @@ func (c *Client) LeaveGroup(ctx context.Context, chatJID string) error {
 	return nil
 }
 
-// ListJoinedGroups returns JSON of all groups the user is in.
-func (c *Client) ListJoinedGroups(ctx context.Context) (string, error) {
+// ListJoinedGroups returns all groups the user is in.
+func (c *Client) ListJoinedGroups(ctx context.Context) ([]*types.GroupInfo, error) {
 	if !c.waClient().IsConnected() {
-		return "", errors.New("not connected to WhatsApp")
+		return nil, errors.New("not connected to WhatsApp")
 	}
 	groups, err := c.waClient().GetJoinedGroups(ctx)
 	if err != nil {
-		return "", fmt.Errorf("list joined groups: %w", err)
+		return nil, fmt.Errorf("list joined groups: %w", err)
 	}
-	b, err := json.Marshal(groups)
-	if err != nil {
-		return "", fmt.Errorf("marshal groups: %w", err)
-	}
-	return string(b), nil
+	return groups, nil
 }
 
-// GetGroupInfoJSON returns a JSON-encoded types.GroupInfo for the given chat.
-func (c *Client) GetGroupInfoJSON(ctx context.Context, chatJID string) (string, error) {
+// GroupInfo returns live metadata for the given chat.
+func (c *Client) GroupInfo(ctx context.Context, chatJID string) (*types.GroupInfo, error) {
 	if !c.waClient().IsConnected() {
-		return "", errors.New("not connected to WhatsApp")
+		return nil, errors.New("not connected to WhatsApp")
 	}
 	jid, err := types.ParseJID(chatJID)
 	if err != nil {
-		return "", fmt.Errorf("invalid chat JID: %w", err)
+		return nil, fmt.Errorf("invalid chat JID: %w", err)
 	}
 	info, err := c.waClient().GetGroupInfo(ctx, jid)
 	if err != nil {
-		return "", fmt.Errorf("get group info: %w", err)
+		return nil, fmt.Errorf("get group info: %w", err)
 	}
-	b, err := json.Marshal(info)
-	if err != nil {
-		return "", fmt.Errorf("marshal group info: %w", err)
-	}
-	return string(b), nil
+	return info, nil
 }
 
 // parseParticipantAction validates and maps the public action string to a

@@ -10,14 +10,8 @@ import (
 	"github.com/sealjay/mcp-whatsapp/internal/store"
 )
 
-// registerEventTools wires the WhatsApp event tools.
-func (s *Server) registerEventTools() {
-	s.registerCreateEvent()
-	s.registerListEvents()
-}
-
 type createEventArgs struct {
-	Recipient          string `json:"recipient"`
+	targetArgs
 	Name               string `json:"name"`
 	StartTime          string `json:"start_time"`
 	EndTime            string `json:"end_time,omitempty"`
@@ -26,7 +20,7 @@ type createEventArgs struct {
 	ExtraGuestsAllowed bool   `json:"extra_guests_allowed,omitempty"`
 }
 
-func (s *Server) registerCreateEvent() {
+func (s *Server) createEventTool() toolSpec {
 	tool := mcp.NewTool("create_event",
 		mcp.WithDescription("Send a new WhatsApp event to a chat; everyone in the chat sees an event card they can RSVP to, and the event is persisted to the local cache. A revoke may not undo what recipients saw; use list_events to read events back and send_poll to ask a question without a date. Returns a JSON object `{Success, Message, ID}` where `ID` is the event message ID on success."),
 		mcp.WithString("recipient", mcp.Required(), mcp.Description(recipientDesc)),
@@ -41,7 +35,7 @@ func (s *Server) registerCreateEvent() {
 		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, req mcp.CallToolRequest, a createEventArgs) (*mcp.CallToolResult, error) {
+	return scopedSpec(s, tool, fullAccess, "recipient", func(ctx context.Context, req mcp.CallToolRequest, a createEventArgs) (*mcp.CallToolResult, error) {
 		ctx = withRateLimitOverride(ctx, req)
 		if r := requireNonEmpty("recipient", a.Recipient); r != nil {
 			return r, nil
@@ -73,7 +67,7 @@ func (s *Server) registerCreateEvent() {
 			event.EndTime = &end
 		}
 		return resultJSON(s.client.CreateEvent(ctx, a.Recipient, event))
-	}))
+	})
 }
 
 type listEventsArgs struct {
@@ -83,7 +77,7 @@ type listEventsArgs struct {
 	Limit   int    `json:"limit,omitempty"`
 }
 
-func (s *Server) registerListEvents() {
+func (s *Server) listEventsTool() toolSpec {
 	tool := mcp.NewTool("list_events",
 		mcp.WithDescription(offlineSafePrefix+"List cached WhatsApp events by start time, soonest first; by default only those that have not finished. Read-only; no side effects. Returns a JSON array of events (message ID, chat, sender, name, description, location, UTC times and whether the event was cancelled), without RSVPs; events deleted for everyone are left out."),
 		mcp.WithString("chat_jid", mcp.Description("filter to events in this chat ("+jidDesc+")")),
@@ -95,7 +89,7 @@ func (s *Server) registerListEvents() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(false),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a listEventsArgs) (*mcp.CallToolResult, error) {
+	return toolSpec{tool: tool, access: readOnlyAccess, policy: chatFiltered, handler: mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a listEventsArgs) (*mcp.CallToolResult, error) {
 		params := store.ListCalendarEventsParams{After: time.Now(), Limit: min(a.Limit, 100)}
 		if a.ChatJID != "" {
 			jid, err := canonicalChatJID(a.ChatJID)
@@ -127,5 +121,5 @@ func (s *Server) registerListEvents() {
 			*bound.target = t
 		}
 		return toolResult(s.client.Store().ListCalendarEvents(ctx, params))
-	}))
+	})}
 }

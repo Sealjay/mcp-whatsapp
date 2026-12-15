@@ -6,8 +6,6 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/mark3labs/mcp-go/server"
 
@@ -26,15 +24,12 @@ type pairingCache interface {
 // Server holds the MCP server, its bound WhatsApp client, and an optional
 // pairing cache (used only by pairing_status).
 type Server struct {
-	client           *client.Client
-	mcp              *server.MCPServer
-	cache            pairingCache
-	readOnly         bool
-	labelsEnabled    bool
-	backfillMu       sync.Mutex
-	backfillUntil    time.Time
-	backfillInFlight bool
-	backfillSend     func(context.Context, string, int) (client.HistorySyncOutcome, error)
+	client        *client.Client
+	mcp           *server.MCPServer
+	cache         pairingCache
+	readOnly      bool
+	labelsEnabled bool
+	backfillSend  func(context.Context, string, int) (client.HistorySyncOutcome, error)
 	// allow restricts every tool and resource to these chats; nil = all chats.
 	allow *chatAllowlist
 }
@@ -91,20 +86,8 @@ func NewServerWithOptions(c *client.Client, cache pairingCache, o Options) *Serv
 		Version,
 		server.WithToolCapabilities(true),
 		server.WithInstructions(strings.Join(instructions, "\n\n")),
-		server.WithToolHandlerMiddleware(s.chatAllowlistMiddleware),
 	)
 	s.registerTools()
-	for name := range s.mcp.ListTools() {
-		if o.ReadOnly && !readOnlyToolAccess[name] {
-			s.mcp.DeleteTools(name)
-			continue
-		}
-		if s.allow != nil {
-			if p, ok := chatToolPolicy[name]; !ok || p == chatDenied {
-				s.mcp.DeleteTools(name)
-			}
-		}
-	}
 	s.registerResources()
 	return s
 }

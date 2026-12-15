@@ -52,6 +52,7 @@ type Config struct {
 
 // Client wraps a whatsmeow.Client together with the message cache and logger.
 type Client struct {
+	backfill        backfillGate
 	deviceContainer *sqlstore.Container
 	pairMu          sync.Mutex
 	pairErr         error

@@ -1,11 +1,12 @@
 package mcp
 
 import (
+	"errors"
+
 	"context"
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"go.mau.fi/whatsmeow/types"
 
@@ -15,27 +16,13 @@ import (
 	"github.com/sealjay/mcp-whatsapp/internal/store"
 )
 
-// registerQueryTools wires read-only query tools: list_chats, get_chat,
-// list_messages, get_message_context, search_contacts, get_status,
-// is_on_whatsapp.
-func (s *Server) registerQueryTools() {
-	s.registerSearchContacts()
-	s.registerListMessages()
-	s.registerListChats()
-	s.registerGetChat()
-	s.registerGetMessageContext()
-	s.registerIsOnWhatsApp()
-	s.registerGetStatus()
-	s.registerPairingStatus()
-}
-
 // -- search_contacts --------------------------------------------------------
 
 type searchContactsArgs struct {
 	Query string `json:"query"`
 }
 
-func (s *Server) registerSearchContacts() {
+func (s *Server) searchContactsTool() toolSpec {
 	tool := mcp.NewTool("search_contacts",
 		mcp.WithDescription(offlineSafePrefix+"Search the cached WhatsApp contact list by case-insensitive substring of name or phone number. Read-only; no side effects. Use is_on_whatsapp to verify whether an unknown phone number is registered. Returns a JSON array of contact objects (each with JID, push name, full name, and phone)."),
 		mcp.WithString("query", mcp.Required(), mcp.Description("case-insensitive substring to match against name or phone")),
@@ -44,7 +31,7 @@ func (s *Server) registerSearchContacts() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(false),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a searchContactsArgs) (*mcp.CallToolResult, error) {
+	return toolSpec{tool: tool, access: readOnlyAccess, policy: chatFiltered, handler: mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a searchContactsArgs) (*mcp.CallToolResult, error) {
 		var allowed []string
 		if s.allow != nil {
 			allowed = s.allow.List(ctx)
@@ -63,7 +50,7 @@ func (s *Server) registerSearchContacts() {
 			contacts = kept
 		}
 		return resultJSON(contacts)
-	}))
+	})}
 }
 
 // -- list_messages ----------------------------------------------------------
@@ -83,7 +70,7 @@ type listMessagesArgs struct {
 	Backfill          bool   `json:"backfill,omitempty"`
 }
 
-func (s *Server) registerListMessages() {
+func (s *Server) listMessagesTool() toolSpec {
 	tool := mcp.NewTool("list_messages",
 		mcp.WithDescription("Search cached WhatsApp messages by chat, sender, time or text, or use get_message_context for one known ID. This is read-only and offline unless you opt into backfill, which requests history from your phone and caches any replies even in read-only mode; use request_sync for manual requests. Returns text with optional context, reply quotes, reaction counts (yours marked), edit and deletion markers, and `read_state` (`read_by_me`, `read_by_other` or `unknown`); pass `next_cursor` as `cursor` for stable paging as messages arrive."),
 		mcp.WithBoolean("backfill", mcp.Description("opt in to a bounded asynchronous history request for one unfiltered first page; default false")),
@@ -103,7 +90,7 @@ func (s *Server) registerListMessages() {
 		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a listMessagesArgs) (*mcp.CallToolResult, error) {
+	return toolSpec{tool: tool, access: readOnlyAccess, policy: chatFiltered, handler: mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a listMessagesArgs) (*mcp.CallToolResult, error) {
 		// Clamp parameters to server-side upper bounds.
 		limit := a.Limit
 		if limit <= 0 {
@@ -189,7 +176,7 @@ func (s *Server) registerListMessages() {
 			out += s.autoBackfill(ctx, a, limit, matches)
 		}
 		return mcp.NewToolResultText(out), nil
-	}))
+	})}
 }
 
 // -- list_chats -------------------------------------------------------------
@@ -202,7 +189,7 @@ type listChatsArgs struct {
 	SortBy             string `json:"sort_by,omitempty"`
 }
 
-func (s *Server) registerListChats() {
+func (s *Server) listChatsTool() toolSpec {
 	tool := mcp.NewTool("list_chats",
 		mcp.WithDescription(offlineSafePrefix+"List cached chats as a JSON array, filtered by name and sorted by activity or name. For chats waiting for a reply, keep incoming previews where both `last_is_from_me` and `last_incoming_reacted_by_me` are false. Use get_chat for one JID or list_groups for groups only."),
 		mcp.WithString("query", mcp.Description("case-insensitive substring to match against chat name")),
@@ -215,7 +202,7 @@ func (s *Server) registerListChats() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(false),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a listChatsArgs) (*mcp.CallToolResult, error) {
+	return toolSpec{tool: tool, access: readOnlyAccess, policy: chatFiltered, handler: mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a listChatsArgs) (*mcp.CallToolResult, error) {
 		sortBy := a.SortBy
 		if sortBy == "" {
 			sortBy = "last_active"
@@ -230,17 +217,17 @@ func (s *Server) registerListChats() {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return resultJSON(chats)
-	}))
+	})}
 }
 
 // -- get_chat ---------------------------------------------------------------
 
 type getChatArgs struct {
-	ChatJID            string `json:"chat_jid"`
-	IncludeLastMessage *bool  `json:"include_last_message,omitempty"`
+	targetArgs
+	IncludeLastMessage *bool `json:"include_last_message,omitempty"`
 }
 
-func (s *Server) registerGetChat() {
+func (s *Server) getChatTool() toolSpec {
 	tool := mcp.NewTool("get_chat",
 		mcp.WithDescription(offlineSafePrefix+"Fetch metadata for a single cached chat by JID. Read-only; no side effects. Use list_chats to discover chat JIDs, or get_group_info for live group metadata. Returns a JSON object with chat metadata and `last_incoming_reacted_by_me` independently of the optional preview, or the JSON literal `null` when the chat is not in the cache."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
@@ -250,7 +237,7 @@ func (s *Server) registerGetChat() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(false),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a getChatArgs) (*mcp.CallToolResult, error) {
+	return scopedSpec(s, tool, readOnlyAccess, "chat_jid", func(ctx context.Context, _ mcp.CallToolRequest, a getChatArgs) (*mcp.CallToolResult, error) {
 		include := a.IncludeLastMessage == nil || *a.IncludeLastMessage
 		var allowed []string
 		forms := []string{a.ChatJID}
@@ -272,7 +259,7 @@ func (s *Server) registerGetChat() {
 			}
 		}
 		return mcp.NewToolResultText("null"), nil
-	}))
+	})
 }
 
 // -- get_message_context ----------------------------------------------------
@@ -283,7 +270,7 @@ type getMessageContextArgs struct {
 	After     int    `json:"after,omitempty"`
 }
 
-func (s *Server) registerGetMessageContext() {
+func (s *Server) getMessageContextTool() toolSpec {
 	tool := mcp.NewTool("get_message_context",
 		mcp.WithDescription(offlineSafePrefix+"Fetch a specific cached message and the surrounding messages in its chat, plus the message it replies to. Read-only; no side effects. Use list_messages to search across chats, or with chat_jid when the ID is cached in more than one conversation, which this tool reports as an error. Returns a JSON object with the target message and arrays of messages before and after it; each message includes `read_state` (`read_by_me`, `read_by_other` or `unknown` as in list_messages), `edited: true` when edited, `revoked: true` with `revoked_at` when deleted for everyone (their text and media are kept), and, for a reply, `quoted_message_id`, `quoted_chat_jid`, `quoted_sender_jid` and `quoted_text` as the reply carried them, with the cached original as `quoted_message` when it can be verified in the same conversation, or `quoted_message_missing: true` when the original is unavailable."),
 		mcp.WithString("message_id", mcp.Required(), mcp.Description("WhatsApp message ID of the target message (use the `[ID: …]` value from list_messages)")),
@@ -294,7 +281,7 @@ func (s *Server) registerGetMessageContext() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(false),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a getMessageContextArgs) (*mcp.CallToolResult, error) {
+	return toolSpec{tool: tool, access: readOnlyAccess, policy: chatFiltered, handler: mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a getMessageContextArgs) (*mcp.CallToolResult, error) {
 		before, after := a.Before, a.After
 		if before <= 0 {
 			before = 5
@@ -327,7 +314,7 @@ func (s *Server) registerGetMessageContext() {
 			}
 		}
 		return resultJSON(ctxResult)
-	}))
+	})}
 }
 
 // -- is_on_whatsapp ---------------------------------------------------------
@@ -336,7 +323,7 @@ type isOnWhatsAppArgs struct {
 	Phones []string `json:"phones"`
 }
 
-func (s *Server) registerIsOnWhatsApp() {
+func (s *Server) isOnWhatsAppTool() toolSpec {
 	tool := mcp.NewTool("is_on_whatsapp",
 		mcp.WithDescription("Query WhatsApp servers to check which of the supplied phone numbers are registered on WhatsApp; the queried users are not notified. Read-only with no chat side effects. Use before send_message when you only have a phone number and need to confirm the contact exists. Returns a JSON object keyed by input phone, each value `{is_in: bool, jid: string, verified_name?: string}` (or similar)."),
 		mcp.WithArray("phones", mcp.Required(), mcp.Items(map[string]any{"type": "string"}), mcp.Description("phone numbers to check; digits only with no `+` prefix, spaces, or punctuation (e.g. `447700900000`); must be non-empty")),
@@ -345,7 +332,7 @@ func (s *Server) registerIsOnWhatsApp() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, req mcp.CallToolRequest, a isOnWhatsAppArgs) (*mcp.CallToolResult, error) {
+	return toolSpec{tool: tool, access: readOnlyAccess, policy: chatDenied, handler: mcp.NewTypedToolHandler(func(ctx context.Context, req mcp.CallToolRequest, a isOnWhatsAppArgs) (*mcp.CallToolResult, error) {
 		if len(a.Phones) == 0 {
 			return mcp.NewToolResultError("phones must not be empty"), nil
 		}
@@ -355,12 +342,12 @@ func (s *Server) registerIsOnWhatsApp() {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return resultJSON(m)
-	}))
+	})}
 }
 
 // -- get_status -------------------------------------------------------------
 
-func (s *Server) registerGetStatus() {
+func (s *Server) getStatusTool() toolSpec {
 	tool := mcp.NewTool("get_status",
 		mcp.WithDescription("Check the WhatsApp connection and read-only mode without retrieving a pairing QR or changing the account. Use pairing_status only for authorised setup. Returns JSON with `connected`, `paired`, `connection_state`, `connection_state_since` and `read_only`; outside allowed-chats mode it can also include `own_jid` and `own_phone` when paired, or a `hint` when unpaired."),
 		mcp.WithReadOnlyHintAnnotation(true),
@@ -368,7 +355,7 @@ func (s *Server) registerGetStatus() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(false),
 	)
-	s.mcp.AddTool(tool, func(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return toolSpec{tool: tool, access: readOnlyAccess, policy: chatGlobal, handler: func(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		status := map[string]any{
 			"connected": s.client.IsConnected(),
 			"read_only": s.readOnly,
@@ -389,7 +376,7 @@ func (s *Server) registerGetStatus() {
 			}
 		}
 		return resultJSON(status)
-	})
+	}}
 }
 
 // -- pairing_status ---------------------------------------------------------
@@ -401,7 +388,7 @@ func (s *Server) registerGetStatus() {
 //
 // The bound client is consulted only once the cache reports a paired device,
 // keeping the awaiting_qr / error envelopes free of any whatsmeow dependency.
-func (s *Server) registerPairingStatus() {
+func (s *Server) pairingStatusTool() toolSpec {
 	tool := mcp.NewTool("pairing_status",
 		mcp.WithDescription("Read the device setup state for an authorised pairing client; use get_status for connection problems. This does not change the account, but the response can contain a secret linking QR. Returns JSON with `type: setup_state` and `state`: `ready` (account details), `awaiting_qr` (a cached `qr_payload` or `expired` when applicable) or `error` (setup unavailable or paired but disconnected)."),
 		mcp.WithReadOnlyHintAnnotation(true),
@@ -409,7 +396,7 @@ func (s *Server) registerPairingStatus() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(false),
 	)
-	s.mcp.AddTool(tool, func(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return toolSpec{tool: tool, access: readOnlyAccess, policy: chatDenied, handler: func(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var ownJID, ownPhone string
 		ready := false
 		// Short-circuits before touching s.client unless we are paired, so a
@@ -448,7 +435,7 @@ func (s *Server) registerPairingStatus() {
 			resp["detail"] = "Generating pairing code…"
 		}
 		return resultJSON(resp)
-	})
+	}}
 }
 
 // autoBackfill serialises the daemon-wide cooldown, including in-flight sends.
@@ -478,27 +465,15 @@ func (s *Server) autoBackfill(ctx context.Context, a listMessagesArgs, limit int
 			return "backfill: not requested (chat not allowed)\n"
 		}
 	}
-	// ponytail: one daemon-wide cooldown; use per-chat reservations if throughput matters.
-	s.backfillMu.Lock()
-	if s.backfillInFlight || time.Now().Before(s.backfillUntil) {
-		s.backfillMu.Unlock()
-		return "backfill: cooldown active; history may still be pending\n"
-	}
-	// Reserve through preflight and send so concurrent callers cannot duplicate it.
-	s.backfillInFlight = true
-	s.backfillMu.Unlock()
 	count := min(50, limit-len(matches))
 	send := s.backfillSend
 	if send == nil {
-		send = s.client.BackfillHistory
+		send = s.client.AutoBackfill
 	}
 	outcome, err := send(ctx, target, count)
-	s.backfillMu.Lock()
-	s.backfillInFlight = false
-	if outcome == client.HistorySyncAttempted {
-		s.backfillUntil = time.Now().Add(time.Minute)
+	if errors.Is(err, client.ErrBackfillCooldown) {
+		return "backfill: cooldown active; history may still be pending\n"
 	}
-	s.backfillMu.Unlock()
 	if err != nil {
 		if outcome == client.HistorySyncAttempted {
 			return "backfill: send outcome unknown; history may still be pending\n"

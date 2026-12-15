@@ -28,7 +28,7 @@ The binary is `bin/whatsapp-mcp`. Data lives under `./store/` (override with `-s
 - `smoke` boot-tests without connecting to WhatsApp. `make smoke` uses a temporary store.
 - `healthcheck` probes local daemon readiness.
 
-`serve -read-only` (env `WHATSAPP_MCP_READ_ONLY=1`) excludes WhatsApp mutation tools at registration; direct calls to removed tools are rejected. Downloads and history requests remain available. Read-only mode alone does not disable `/pair`. When adding a tool, classify it in both `readOnlyToolAccess` (`internal/mcp/tools.go`) and `chatToolPolicy` (`internal/mcp/allowlist.go`). For `chatScoped` tools, also specify the target argument in `chatToolArgs`.
+`serve -read-only` (env `WHATSAPP_MCP_READ_ONLY=1`) excludes WhatsApp mutation tools at registration; direct calls to removed tools are rejected. Downloads and history requests remain available. Read-only mode alone does not disable `/pair`. When adding a tool, include its `toolSpec` in `internal/mcp/tools.go` and classify its access and chat policy alongside the schema. Use `scopedSpec` with the target argument for chat-scoped tools.
 
 ## Testing
 
