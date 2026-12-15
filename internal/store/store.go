@@ -110,9 +110,11 @@ type MessageContext struct {
 
 // Store handles the message cache and read-only access to whatsmeow's DB.
 type Store struct {
-	db          *sql.DB
-	whatsmeowDB *sql.DB
-	dir         string
+	db            *sql.DB
+	sendLedger    *sql.DB
+	sendLedgerKey func() ([32]byte, error)
+	whatsmeowDB   *sql.DB
+	dir           string
 	// ponytail: serialize message writes, deletion markers and archive publication per store.
 	messageWriteMu sync.Mutex
 }
@@ -162,6 +164,12 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("chmod messages.db: %w", err)
 	}
+	sendLedger, err := sql.Open("sqlite3", "file:"+msgPath+"?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000&_synchronous=FULL")
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("open send ledger: %w", err)
+	}
+	sendLedger.SetMaxOpenConns(1)
 
 	// whatsapp.db may not yet exist on first run; open lazily in read-only mode.
 	waDB, err := sql.Open("sqlite3", "file:"+waPath+"?mode=ro")
@@ -171,11 +179,12 @@ func Open(dir string) (*Store, error) {
 	}
 	// If whatsapp.db already exists (from a previous login), tighten it.
 	if err := ChmodBestEffort(waPath, 0o600); err != nil {
+		sendLedger.Close()
 		db.Close()
 		return nil, fmt.Errorf("chmod whatsapp.db: %w", err)
 	}
 
-	return &Store{db: db, whatsmeowDB: waDB, dir: dir}, nil
+	return &Store{db: db, sendLedger: sendLedger, sendLedgerKey: sync.OnceValues(func() ([32]byte, error) { return boundSendLedgerKey(dir, sendLedger) }), whatsmeowDB: waDB, dir: dir}, nil
 }
 
 // DB returns the underlying message database handle (tests only).
@@ -184,10 +193,13 @@ func (s *Store) DB() *sql.DB { return s.db }
 // Dir returns the directory backing the store.
 func (s *Store) Dir() string { return s.dir }
 
-// Close releases both database connections.
+// Close releases all database connections.
 func (s *Store) Close() error {
 	if s.whatsmeowDB != nil {
 		_ = s.whatsmeowDB.Close()
+	}
+	if s.sendLedger != nil {
+		_ = s.sendLedger.Close()
 	}
 	if s.db != nil {
 		return s.db.Close()
@@ -555,6 +567,15 @@ CREATE TABLE IF NOT EXISTS pending_calendar_event_edits (
 	timestamp TIMESTAMP NOT NULL,
 	payload BLOB NOT NULL CHECK(length(payload) BETWEEN 1 AND 16384),
 	UNIQUE (owner_jid, chat_jid, message_id, sender_jid)
+);
+
+CREATE TABLE IF NOT EXISTS idempotent_sends (
+	owner_jid TEXT NOT NULL,
+	key_hash BLOB NOT NULL CHECK(length(key_hash) = 32),
+	fingerprint BLOB NOT NULL CHECK(length(fingerprint) = 32),
+	message_id TEXT NOT NULL,
+	status TEXT NOT NULL CHECK(status IN ('unknown', 'confirmed', 'refused')),
+	PRIMARY KEY (owner_jid, key_hash)
 );
 `
 
