@@ -95,10 +95,7 @@ func (c *Client) sendPrepared(ctx context.Context, wa *whatsmeow.Client, recipie
 	}
 	resp, err := c.sendWithSession(ctx, wa, recipient, msg)
 	if err != nil {
-		if transfer {
-			return SendResult{Message: "WhatsApp send outcome is unknown. Check the chat before trying again."}
-		}
-		return SendResult{Message: fmt.Sprintf("Error sending message: %v", err)}
+		return SendResult{Message: "WhatsApp send outcome is unknown. Check the chat before trying again."}
 	}
 	c.persistSent(ctx, recipient, resp.ID, opts.Caption, opts.MediaPath, msg)
 	return SendResult{
