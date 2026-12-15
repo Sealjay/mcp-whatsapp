@@ -208,6 +208,11 @@ func (s *Store) PublishMediaArchive(ctx context.Context, j MediaArchiveJob, url,
 		return 0, err
 	}
 	defer tx.Rollback()
+	// Write first so SQLite waits for a concurrent writer instead of trying
+	// to upgrade a stale WAL snapshot after reading the prior owner.
+	if _, err := tx.ExecContext(ctx, "UPDATE media_archive_jobs SET state = 'publishing' WHERE job_id = ?", j.ID); err != nil {
+		return 0, err
+	}
 	const oldOwner = "state = 'archived' AND chat_jid = ? AND message_id = ? AND filename = ?"
 	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(size), 0) FROM media_archive_jobs WHERE "+oldOwner,
 		j.ChatJID, j.MessageID, j.Filename).Scan(&released); err != nil {
@@ -218,9 +223,6 @@ func (s *Store) PublishMediaArchive(ctx context.Context, j MediaArchiveJob, url,
 			j.ChatJID, j.MessageID, j.Filename); err != nil {
 			return 0, err
 		}
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE media_archive_jobs SET state = 'publishing' WHERE job_id = ?", j.ID); err != nil {
-		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
