@@ -9,23 +9,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
+
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
-
-func writeAudio(t *testing.T, content string) string {
-	t.Helper()
-	p := filepath.Join(t.TempDir(), "voice.ogg")
-	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return p
-}
 
 func TestTranscribe_Success(t *testing.T) {
 	var gotAuth, gotPath, gotLang, gotModel, gotFormat, gotFile string
@@ -43,7 +33,7 @@ func TestTranscribe_Success(t *testing.T) {
 	defer srv.Close()
 
 	cfg := Config{URL: srv.URL, Model: "small", Language: "es", Token: "tok"}
-	res, err := Transcribe(context.Background(), cfg, writeAudio(t, "AUDIO"), "")
+	res, err := Transcribe(context.Background(), cfg, "voice.ogg", []byte("AUDIO"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +46,7 @@ func TestTranscribe_Success(t *testing.T) {
 	}
 
 	// A per-call language overrides the configured default.
-	if _, err := Transcribe(context.Background(), cfg, writeAudio(t, "AUDIO"), "en"); err != nil {
+	if _, err := Transcribe(context.Background(), cfg, "voice.ogg", []byte("AUDIO"), "en"); err != nil {
 		t.Fatal(err)
 	}
 	if gotLang != "en" {
@@ -74,11 +64,11 @@ func TestTranscribe_ServiceErrorAndBadJSON(t *testing.T) {
 	defer srv.Close()
 	cfg := Config{URL: srv.URL}
 
-	if _, err := Transcribe(context.Background(), cfg, writeAudio(t, "A"), ""); err == nil || !strings.Contains(err.Error(), "500") {
+	if _, err := Transcribe(context.Background(), cfg, "voice.ogg", []byte("A"), ""); err == nil || !strings.Contains(err.Error(), "500") {
 		t.Fatalf("want a 500 error, got %v", err)
 	}
 	status, body = http.StatusOK, "not json"
-	if _, err := Transcribe(context.Background(), cfg, writeAudio(t, "A"), ""); err == nil || !strings.Contains(err.Error(), "unexpected response") {
+	if _, err := Transcribe(context.Background(), cfg, "voice.ogg", []byte("A"), ""); err == nil || !strings.Contains(err.Error(), "unexpected response") {
 		t.Fatalf("want an unexpected-response error, got %v", err)
 	}
 }
@@ -98,7 +88,7 @@ func TestTranscribe_ResponseRequiresText(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer srv.Close()
-			_, err := Transcribe(context.Background(), Config{URL: srv.URL}, writeAudio(t, "AUDIO"), "")
+			_, err := Transcribe(context.Background(), Config{URL: srv.URL}, "voice.ogg", []byte("AUDIO"), "")
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("response %s: err=%v, wantErr=%v", tc.body, err, tc.wantErr)
 			}
@@ -112,7 +102,7 @@ func TestTranscribe_Timeout(t *testing.T) {
 	}))
 	defer srv.Close()
 	cfg := Config{URL: srv.URL, Timeout: 50 * time.Millisecond}
-	if _, err := Transcribe(context.Background(), cfg, writeAudio(t, "A"), ""); err == nil {
+	if _, err := Transcribe(context.Background(), cfg, "voice.ogg", []byte("A"), ""); err == nil {
 		t.Fatal("expected a timeout error")
 	}
 }
@@ -131,7 +121,7 @@ func TestTranscribe_RejectsRedirects(t *testing.T) {
 			}))
 			defer source.Close()
 
-			_, err := Transcribe(context.Background(), Config{URL: source.URL, Token: "test-token"}, writeAudio(t, "AUDIO"), "")
+			_, err := Transcribe(context.Background(), Config{URL: source.URL, Token: "test-token"}, "voice.ogg", []byte("AUDIO"), "")
 			if requests.Load() != 0 {
 				t.Fatal("transcription followed the redirect")
 			}
@@ -172,12 +162,12 @@ func TestTranscribe_RejectsHTTPSDowngrade(t *testing.T) {
 }
 
 func TestTranscribe_NotConfiguredAndEmptyFile(t *testing.T) {
-	if _, err := Transcribe(context.Background(), Config{}, writeAudio(t, "A"), ""); err != ErrNotConfigured {
+	if _, err := Transcribe(context.Background(), Config{}, "voice.ogg", []byte("A"), ""); err != ErrNotConfigured {
 		t.Fatalf("got %v", err)
 	}
 	srv := httptest.NewServer(http.NotFoundHandler())
 	defer srv.Close()
-	if _, err := Transcribe(context.Background(), Config{URL: srv.URL}, writeAudio(t, ""), ""); err == nil || !strings.Contains(err.Error(), "empty") {
+	if _, err := Transcribe(context.Background(), Config{URL: srv.URL}, "voice.ogg", []byte(""), ""); err == nil || !strings.Contains(err.Error(), "empty") {
 		t.Fatalf("empty file: %v", err)
 	}
 }
@@ -208,7 +198,7 @@ func TestEndpoint_LoopbackRule(t *testing.T) {
 
 func TestTranscribe_RejectsRemoteHTTPBeforeReadingAudio(t *testing.T) {
 	cfg := Config{URL: "http://whisper.internal", AllowRemote: true, Token: "test-token"}
-	_, err := Transcribe(context.Background(), cfg, filepath.Join(t.TempDir(), "absent.ogg"), "")
+	_, err := Transcribe(context.Background(), cfg, "absent.ogg", nil, "")
 	if err == nil || !strings.Contains(err.Error(), "HTTPS") {
 		t.Fatalf("want TLS policy rejection before reading audio, got %v", err)
 	}

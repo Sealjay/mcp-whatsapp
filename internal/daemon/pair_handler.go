@@ -12,8 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/sealjay/mcp-whatsapp/internal/client"
 )
 
 //go:embed templates/*.tmpl
@@ -287,7 +285,7 @@ func (h *pairHandlers) handlePairCode(w http.ResponseWriter, r *http.Request) {
 	} else if code, err := h.requestCode(r.Context(), phone); err != nil {
 		data.Message = fmt.Sprintf("Pairing-code request failed: %v", err)
 	} else {
-		data.Code = client.FormatPairingCode(code)
+		data.Code = formatPairingCode(code)
 	}
 	if err := pairCodeTmpl.Execute(w, data); err != nil {
 		http.Error(w, "template error", http.StatusInternalServerError)
@@ -310,4 +308,14 @@ func (h *pairHandlers) requestCode(ctx context.Context, phone string) (string, e
 		}
 	}
 	return h.coder.PairPhone(ctx, phone)
+}
+
+// formatPairingCode renders an 8-character pairing code the way the WhatsApp
+// app displays it: four characters, a dash, four characters.
+func formatPairingCode(code string) string {
+	code = strings.TrimSpace(code)
+	if len(code) != 8 {
+		return code
+	}
+	return code[:4] + "-" + code[4:]
 }

@@ -4,6 +4,10 @@
 package security
 
 import (
+	"errors"
+	"os"
+	"syscall"
+
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -131,4 +135,22 @@ func SafeFilenameOr(raw, fallback string) string {
 
 func fallbackFilename() string {
 	return "document_" + time.Now().UTC().Format("20060102_150405")
+}
+
+// ChmodBestEffort tightens a path's permissions but tolerates filesystems that
+// do not support chmod. Network mounts such as Azure Files / CIFS SMB return
+// EPERM/ENOTSUP/EINVAL from chmod(2) — on those mounts access is governed by
+// the mount options (uid/gid/file_mode), not POSIX mode bits, so a rejected
+// chmod is not a security regression. A local filesystem never returns these
+// errors for a file the process owns, so genuine permission tightening on
+// local disk is preserved. Missing files are likewise tolerated.
+func ChmodBestEffort(path string, mode os.FileMode) error {
+	err := os.Chmod(path, mode)
+	if err == nil || os.IsNotExist(err) {
+		return nil
+	}
+	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EINVAL) {
+		return nil
+	}
+	return err
 }

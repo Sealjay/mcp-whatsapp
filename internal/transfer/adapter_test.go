@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sealjay/mcp-whatsapp/internal/client"
+	"github.com/sealjay/mcp-whatsapp/internal/transfer/port"
 )
 
 const (
@@ -314,7 +314,7 @@ func TestAdapterBusyDaemonKeepsMediaGrant(t *testing.T) {
 func TestAdapterLinkCapacitySurvivesEitherRestart(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "attachment.pdf")
-	wa := backendTestClient{media: client.PreparedTransferMedia{
+	wa := backendTestClient{media: port.PreparedTransferMedia{
 		Filename: "Original résumé.pdf", Size: 1,
 		Check: func(ctx context.Context) error { return ctx.Err() },
 		Open:  func(context.Context) (*os.File, error) { return os.Open(path) },

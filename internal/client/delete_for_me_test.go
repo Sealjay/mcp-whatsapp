@@ -520,7 +520,7 @@ func TestTranscribeAudio_RefusesDeletedForMe(t *testing.T) {
 func TestTranscribeAudio_DeletedForMeDuringTranscription(t *testing.T) {
 	c, _ := transcribeFixture(t, "audio")
 	ctx := context.Background()
-	c.transcribeFn = func(context.Context, transcribe.Config, string, string) (transcribe.Result, error) {
+	c.transcribeFn = func(context.Context, transcribe.Config, string, []byte, string) (transcribe.Result, error) {
 		if _, err := c.store.MarkDeletedForMe(ctx, trJID, trMsg, deleteMsgTS); err != nil {
 			t.Error(err)
 		}

@@ -7,8 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/sealjay/mcp-whatsapp/internal/client"
 )
 
 type fakeResetter struct {
@@ -430,10 +428,10 @@ func TestNormalizePairingPhone(t *testing.T) {
 }
 
 func TestFormatPairingCode(t *testing.T) {
-	if got := client.FormatPairingCode("ABCD1234"); got != "ABCD-1234" {
+	if got := formatPairingCode("ABCD1234"); got != "ABCD-1234" {
 		t.Fatalf("want ABCD-1234, got %q", got)
 	}
-	if got := client.FormatPairingCode("SHORT"); got != "SHORT" {
+	if got := formatPairingCode("SHORT"); got != "SHORT" {
 		t.Fatalf("want SHORT unchanged, got %q", got)
 	}
 }
