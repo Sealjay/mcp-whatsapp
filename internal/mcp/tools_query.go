@@ -3,9 +3,14 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"strings"
+	"time"
+
+	"go.mau.fi/whatsmeow/types"
 
 	"github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/sealjay/mcp-whatsapp/internal/client"
 	"github.com/sealjay/mcp-whatsapp/internal/store"
 )
 
@@ -61,11 +66,13 @@ type listMessagesArgs struct {
 	IncludeContext    *bool  `json:"include_context,omitempty"`
 	ContextBefore     int    `json:"context_before,omitempty"`
 	ContextAfter      int    `json:"context_after,omitempty"`
+	Backfill          bool   `json:"backfill,omitempty"`
 }
 
 func (s *Server) registerListMessages() {
 	tool := mcp.NewTool("list_messages",
-		mcp.WithDescription(offlineSafePrefix+"Search and page through cached WhatsApp messages, optionally filtering by chat, sender, time range, and substring; can include surrounding context messages. Read-only; no side effects. Use get_message_context to expand around a single known message ID, or request_sync to backfill missing history. Returns a human-readable formatted text block listing matching messages and, when more results remain, a `next_cursor` line; edited messages show an `[edited]` marker and messages deleted for everyone keep their text behind a `[deleted <time> UTC]` marker. Replies include their quoted context when available. Continue stable walks with that `next_cursor` passed back as `cursor`, because the legacy `page` offset can repeat or miss messages when new messages arrive between calls."),
+		mcp.WithDescription("Search and page through cached WhatsApp messages, optionally filtering by chat, sender, time range, and substring; can include surrounding context messages. Normally offline and side-effect-free; opting into backfill sends a bounded history request to your own phone and stores any asynchronously delivered messages, including in read-only mode. Use get_message_context to expand around a single known message ID, or request_sync for manual history requests. Returns a human-readable formatted text block listing matching messages and, when more results remain, a `next_cursor` line; edited messages show an `[edited]` marker and messages deleted for everyone keep their text behind a `[deleted <time> UTC]` marker. Replies include their quoted context when available. Continue stable walks with that `next_cursor` passed back as `cursor`, because the legacy `page` offset can repeat or miss messages when new messages arrive between calls."),
+		mcp.WithBoolean("backfill", mcp.Description("opt in to a bounded asynchronous history request for one unfiltered first page; default false")),
 		mcp.WithString("after", mcp.Description("ISO-8601 UTC lower bound on message timestamp (exclusive)")),
 		mcp.WithString("before", mcp.Description("ISO-8601 UTC upper bound on message timestamp (exclusive)")),
 		mcp.WithString("sender_phone_number", mcp.Description("filter to messages sent by this phone or JID ("+jidDesc+")")),
@@ -77,14 +84,17 @@ func (s *Server) registerListMessages() {
 		mcp.WithBoolean("include_context", mcp.DefaultBool(true), mcp.Description("if true, attach a few surrounding messages to each match (defaults to true)")),
 		mcp.WithNumber("context_before", mcp.DefaultNumber(1), mcp.Description("messages to include before each match (default 1, capped at 20 server-side)")),
 		mcp.WithNumber("context_after", mcp.DefaultNumber(1), mcp.Description("messages to include after each match (default 1, capped at 20 server-side)")),
-		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(false),
-		mcp.WithIdempotentHintAnnotation(true),
-		mcp.WithOpenWorldHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(false),
+		mcp.WithOpenWorldHintAnnotation(true),
 	)
 	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a listMessagesArgs) (*mcp.CallToolResult, error) {
 		// Clamp parameters to server-side upper bounds.
 		limit := a.Limit
+		if limit <= 0 {
+			limit = 20
+		}
 		if limit > 100 {
 			limit = 100
 		}
@@ -128,6 +138,18 @@ func (s *Server) registerListMessages() {
 		out := s.client.Store().FormatMessagesList(ctx, msgs, true)
 		if next != "" {
 			out += "next_cursor: " + next + "\n"
+		}
+		if a.Backfill {
+			cached := len(msgs)
+			if params.IncludeContext {
+				params.IncludeContext = false
+				matches, _, countErr := s.client.Store().ListMessagesPage(ctx, params)
+				if countErr != nil {
+					return mcp.NewToolResultText(out + "backfill: not requested (could not count cached messages)\n"), nil
+				}
+				cached = len(matches)
+			}
+			out += s.autoBackfill(ctx, a, limit, cached)
 		}
 		return mcp.NewToolResultText(out), nil
 	}))
@@ -346,4 +368,49 @@ func (s *Server) registerPairingStatus() {
 		}
 		return resultJSON(resp)
 	})
+}
+
+// autoBackfill serialises the daemon-wide cooldown, including in-flight sends.
+func (s *Server) autoBackfill(ctx context.Context, a listMessagesArgs, limit, cached int) string {
+	if a.ChatJID == "" || a.After != "" || a.Before != "" || a.SenderPhoneNumber != "" || a.Query != "" || a.Cursor != "" || a.Page != 0 {
+		return "backfill: not requested (requires one chat and an unfiltered first page)\n"
+	}
+	jid, err := types.ParseJID(a.ChatJID)
+	if err != nil || jid.User == "" || jid.String() != a.ChatJID || (jid.Server != types.DefaultUserServer && jid.Server != types.HiddenUserServer && jid.Server != types.GroupServer) || jid.Device != 0 || jid.RawAgent != 0 || jid.Integrator != 0 || len(jid.User) > 32 || strings.Trim(jid.User, "0123456789-") != "" || (jid.Server != types.GroupServer && strings.Contains(jid.User, "-")) {
+		return "backfill: not requested (invalid chat JID)\n"
+	}
+	if cached >= limit {
+		return "backfill: not needed (page is full)\n"
+	}
+	if cached == 0 {
+		return "backfill: not requested (no cached anchor)\n"
+	}
+	// ponytail: one daemon-wide cooldown; use per-chat reservations if throughput matters.
+	s.backfillMu.Lock()
+	if s.backfillInFlight || time.Now().Before(s.backfillUntil) {
+		s.backfillMu.Unlock()
+		return "backfill: cooldown active; history may still be pending\n"
+	}
+	// Reserve through preflight and send so concurrent callers cannot duplicate it.
+	s.backfillInFlight = true
+	s.backfillMu.Unlock()
+	count := min(50, limit-cached)
+	send := s.backfillSend
+	if send == nil {
+		send = s.client.BackfillHistory
+	}
+	outcome, err := send(ctx, a.ChatJID, count)
+	s.backfillMu.Lock()
+	s.backfillInFlight = false
+	if outcome == client.HistorySyncAttempted {
+		s.backfillUntil = time.Now().Add(time.Minute)
+	}
+	s.backfillMu.Unlock()
+	if err != nil {
+		if outcome == client.HistorySyncAttempted {
+			return "backfill: send outcome unknown; history may still be pending\n"
+		}
+		return "backfill: not requested (" + err.Error() + ")\n"
+	}
+	return fmt.Sprintf("backfill: requested up to %d older messages; delivery is pending, re-query shortly\n", count)
 }

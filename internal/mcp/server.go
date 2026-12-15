@@ -3,7 +3,10 @@
 package mcp
 
 import (
+	"context"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/mark3labs/mcp-go/server"
 
@@ -22,11 +25,15 @@ type pairingCache interface {
 // Server holds the MCP server, its bound WhatsApp client, and an optional
 // pairing cache (used only by pairing_status).
 type Server struct {
-	client        *client.Client
-	mcp           *server.MCPServer
-	cache         pairingCache
-	readOnly      bool
-	labelsEnabled bool
+	client           *client.Client
+	mcp              *server.MCPServer
+	cache            pairingCache
+	readOnly         bool
+	labelsEnabled    bool
+	backfillMu       sync.Mutex
+	backfillUntil    time.Time
+	backfillInFlight bool
+	backfillSend     func(context.Context, string, int) (client.HistorySyncOutcome, error)
 }
 
 // NewServer constructs an MCP server with all tools registered against the

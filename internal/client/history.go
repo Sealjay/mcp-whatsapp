@@ -40,18 +40,43 @@ const DefaultSyncCount = 50
 // count bounds the batch size; zero means DefaultSyncCount. Returns a
 // human-readable status.
 func (c *Client) RequestHistorySync(ctx context.Context, chatJID string, fromTimestamp time.Time, anchor string, count int, useLID bool) (string, error) {
+	message, _, err := c.requestHistorySync(ctx, chatJID, fromTimestamp, anchor, count, useLID)
+	return message, err
+}
+
+// HistorySyncOutcome distinguishes preflight refusal from a send that may have reached the phone.
+type HistorySyncOutcome uint8
+
+const (
+	HistorySyncRefused HistorySyncOutcome = iota
+	HistorySyncAttempted
+)
+
+// BackfillHistory reports whether sending was attempted, including an ambiguous failure.
+func (c *Client) BackfillHistory(ctx context.Context, chatJID string, count int) (HistorySyncOutcome, error) {
+	if err := ctx.Err(); err != nil {
+		return HistorySyncRefused, err
+	}
+	_, attempted, err := c.requestHistorySync(ctx, chatJID, time.Time{}, AnchorOldest, count, false)
+	if attempted {
+		return HistorySyncAttempted, err
+	}
+	return HistorySyncRefused, err
+}
+
+func (c *Client) requestHistorySync(ctx context.Context, chatJID string, fromTimestamp time.Time, anchor string, count int, useLID bool) (string, bool, error) {
 	c.log.Infof("[SYNC] Requesting history sync for chat: %s (anchor=%q, from=%v)", c.redactor.JID(chatJID), anchor, fromTimestamp)
 
 	if c.waClient() == nil || !c.waClient().IsConnected() {
-		return "", fmt.Errorf("client not connected")
+		return "", false, fmt.Errorf("client not connected")
 	}
 	if c.waClient().Store.ID == nil {
-		return "", fmt.Errorf("device not paired")
+		return "", false, fmt.Errorf("device not paired")
 	}
 
 	jid, err := types.ParseJID(chatJID)
 	if err != nil {
-		return "", fmt.Errorf("invalid JID format: %v", err)
+		return "", false, fmt.Errorf("invalid JID format: %v", err)
 	}
 
 	if count <= 0 {
@@ -60,7 +85,7 @@ func (c *Client) RequestHistorySync(ctx context.Context, chatJID string, fromTim
 
 	msgID, timestamp, isFromMe, describe, err := c.resolveAnchor(chatJID, fromTimestamp, anchor)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	c.log.Infof("[SYNC] Anchored on %s: ID=%s, timestamp=%v, isFromMe=%v", describe, msgID, timestamp, isFromMe)
 
@@ -101,7 +126,7 @@ func (c *Client) RequestHistorySync(ctx context.Context, chatJID string, fromTim
 
 	resp, err := c.waClient().SendMessage(ctx, ownJID, historyMsg, whatsmeow.SendRequestExtra{Peer: true})
 	if err != nil {
-		return "", fmt.Errorf("failed to send sync request: %v", err)
+		return "", true, fmt.Errorf("failed to send sync request: %v", err)
 	}
 	c.log.Infof("[SYNC] Send response: ID=%s, Timestamp=%v", resp.ID, resp.Timestamp)
 
@@ -110,7 +135,7 @@ func (c *Client) RequestHistorySync(ctx context.Context, chatJID string, fromTim
 			"Delivery is asynchronous; re-query list_messages shortly. An empty result means the server "+
 			"served nothing for that cursor — usually because the history predates WhatsApp's retention "+
 			"for linked devices.",
-		chatJID, count, timestamp.Format(time.RFC3339), describe), nil
+		chatJID, count, timestamp.Format(time.RFC3339), describe), true, nil
 }
 
 // resolveAnchor picks a real cached message to use as the sync cursor.
