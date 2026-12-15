@@ -45,6 +45,7 @@ type Message struct {
 	Content     string    `json:"content"`
 	Timestamp   time.Time `json:"timestamp"`
 	IsFromMe    bool      `json:"is_from_me"`
+	ReadState   string    `json:"read_state"`
 	IsGroup     bool      `json:"is_group"`
 	MediaType   string    `json:"media_type,omitempty"`
 	Filename    string    `json:"filename,omitempty"`
@@ -433,8 +434,7 @@ func (s *Store) FindChatName(jid string) string {
 
 // RecentIncomingMessages returns up to `limit` recent incoming message IDs +
 // their sender JIDs for the given chat. Used to drive the "mark whole chat as
-// read" helper — we don't track per-message read state locally, so we treat
-// recent incoming messages as the candidates to ack.
+// read" helper, which acknowledges recent incoming messages.
 func (s *Store) RecentIncomingMessages(ctx context.Context, chatJID string, limit int) (ids []string, senders []string, err error) {
 	if limit <= 0 {
 		limit = 50
@@ -501,6 +501,15 @@ CREATE TABLE IF NOT EXISTS deleted_for_me (
 	chat_jid TEXT NOT NULL,
 	deleted_at TIMESTAMP NOT NULL,
 	PRIMARY KEY (message_id, chat_jid)
+);
+
+CREATE TABLE IF NOT EXISTS message_reads (
+	owner_jid TEXT NOT NULL,
+	chat_jid TEXT NOT NULL,
+	message_id TEXT NOT NULL,
+	is_from_me BOOLEAN NOT NULL,
+	reader_jid TEXT NOT NULL,
+	PRIMARY KEY (owner_jid, message_id, is_from_me, chat_jid, reader_jid)
 );
 
 CREATE TABLE IF NOT EXISTS poll_votes (

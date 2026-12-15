@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// listMessageColumns is the 15-column projection shared by ListMessages,
+// listMessageColumns is the projection shared by ListMessages,
 // GetMessageContext and queryContextWindow.
 const listMessageColumns = "messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, chats.jid, messages.id, messages.media_type, messages.edited_at IS NOT NULL, messages.revoked_at, " +
 	"messages.quoted_message_id, messages.quoted_chat_jid, messages.quoted_sender_jid, messages.quoted_text" + `, EXISTS (
@@ -21,7 +21,7 @@ const listMessageColumns = "messages.timestamp, messages.sender, chats.name, mes
   (substr(d.chat_jid, -4) = '@lid' AND '@s.whatsapp.net' IN (substr(messages.chat_jid, -15), substr(messages.quoted_chat_jid, -15))) OR
   (substr(d.chat_jid, -15) = '@s.whatsapp.net' AND '@lid' IN (substr(messages.chat_jid, -4), substr(messages.quoted_chat_jid, -4)))
  )
-)`
+)` + ", " + readEvidenceChats
 
 // ListMessagesParams holds the filters accepted by ListMessages and
 // ListMessagesPage. Zero values mean "unset" except for Limit, which defaults
@@ -128,7 +128,7 @@ func (s *Store) ListMessagesPage(ctx context.Context, params ListMessagesParams)
 
 	var result []Message
 	for rows.Next() {
-		m, err := s.scanListMessageRow(rows)
+		m, err := s.scanListMessageRow(ctx, rows)
 		if err != nil {
 			return nil, "", err
 		}
@@ -361,7 +361,7 @@ func (s *Store) GetMessageContext(ctx context.Context, messageID string, before,
 	row := s.db.QueryRowContext(ctx, "SELECT "+listMessageColumns+`
 		FROM messages JOIN chats ON messages.chat_jid = chats.jid
 		WHERE messages.id = ? AND messages.chat_jid = ? AND `+visibleMessage, messageID, selected)
-	target, err := s.scanListMessageRow(row)
+	target, err := s.scanListMessageRow(ctx, row)
 	if err != nil {
 		return nil, fmt.Errorf("get message context: %w", err)
 	}
@@ -404,7 +404,7 @@ func (s *Store) messageInChat(ctx context.Context, messageID, chatJID string) (*
 		FROM messages
 		JOIN chats ON messages.chat_jid = chats.jid
 		WHERE messages.id = ? AND messages.chat_jid = ? AND `+visibleMessage, messageID, chatJID)
-	m, err := s.scanListMessageRow(row)
+	m, err := s.scanListMessageRow(ctx, row)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -508,7 +508,7 @@ func (s *Store) queryContextWindow(ctx context.Context, chatJID string, anchor t
 
 	var out []Message
 	for rows.Next() {
-		m, err := s.scanListMessageRow(rows)
+		m, err := s.scanListMessageRow(ctx, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -517,9 +517,9 @@ func (s *Store) queryContextWindow(ctx context.Context, chatJID string, anchor t
 	return out, rows.Err()
 }
 
-// scanListMessageRow scans the 15-column projection used by list_messages,
+// scanListMessageRow scans the projection used by list_messages,
 // get_message_context and the context window queries.
-func (s *Store) scanListMessageRow(row interface {
+func (s *Store) scanListMessageRow(ctx context.Context, row interface {
 	Scan(dest ...any) error
 }) (Message, error) {
 	var (
@@ -538,9 +538,10 @@ func (s *Store) scanListMessageRow(row interface {
 		quotedSender sql.NullString
 		quotedText   sql.NullString
 		quotedHidden bool
+		readEvidence string
 	)
 	if err := row.Scan(&ts, &sender, &chatName, &content, &isFromMe, &chatJID, &id, &mediaType, &edited, &revokedAt,
-		&quotedID, &quotedChat, &quotedSender, &quotedText, &quotedHidden); err != nil {
+		&quotedID, &quotedChat, &quotedSender, &quotedText, &quotedHidden, &readEvidence); err != nil {
 		return Message{}, err
 	}
 	if quotedHidden {
@@ -564,7 +565,9 @@ func (s *Store) scanListMessageRow(row interface {
 	setRevoked(&m, revokedAt)
 	m.IsGroup = strings.HasSuffix(m.ChatJID, "@g.us")
 	m.SenderPhone = s.resolveSenderPhone(m.Sender)
-	return m, nil
+	var err error
+	m.ReadState, err = s.readState(ctx, m, readEvidence)
+	return m, err
 }
 
 // resolveSenderPhone returns a full phone (bare user part) for a message

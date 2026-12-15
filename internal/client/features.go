@@ -21,7 +21,8 @@ import (
 // original sender (required by WhatsApp for group reads); empty string is
 // treated as the chat JID itself.
 func (c *Client) MarkRead(ctx context.Context, chatJID string, messageIDs []string, senderJID string) error {
-	if !c.waClient().IsConnected() {
+	wa := c.waClient()
+	if !wa.IsConnected() {
 		return errors.New("not connected to WhatsApp")
 	}
 	if len(messageIDs) == 0 {
@@ -44,7 +45,7 @@ func (c *Client) MarkRead(ctx context.Context, chatJID string, messageIDs []stri
 		ids[i] = types.MessageID(id)
 	}
 
-	return c.waClient().MarkRead(ctx, ids, time.Now(), chat, sender)
+	return c.sendReadBatch(ctx, wa.Store, chat, sender, ids, wa.MarkRead)
 }
 
 // MarkChatRead acks recent incoming messages in a chat so the phone stops
@@ -78,14 +79,14 @@ func (c *Client) markChatRead(ctx context.Context, wa *whatsmeow.Client, chatJID
 		var sender types.JID
 		if senderRaw != "" {
 			parsed, err := types.ParseJID(senderRaw)
-			if err == nil {
+			if err == nil && parsed.User != "" {
 				sender = parsed
 			} else {
 				// Sender stored as bare phone number; fall back to default user server.
 				sender = types.JID{User: senderRaw, Server: types.DefaultUserServer}
 			}
 		}
-		if err := wa.MarkRead(ctx, ids, time.Now(), chat, sender); err != nil {
+		if err := c.sendReadBatch(ctx, wa.Store, chat, sender, ids, wa.MarkRead); err != nil {
 			return count, fmt.Errorf("mark read (sender=%s): %w", senderRaw, err)
 		}
 		count += len(ids)
