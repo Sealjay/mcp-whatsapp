@@ -31,15 +31,23 @@ type sendMessageArgs struct {
 	Message      string   `json:"message"`
 	Mentions     []string `json:"mentions,omitempty"`
 	MarkChatRead bool     `json:"mark_chat_read,omitempty"`
+	LinkPreview  *bool    `json:"link_preview,omitempty"`
+}
+
+// linkPreview reports whether the call asks for a link preview: on unless
+// link_preview is explicitly false.
+func (a sendMessageArgs) linkPreview() bool {
+	return a.LinkPreview == nil || *a.LinkPreview
 }
 
 func (s *Server) registerSendMessage() {
 	tool := mcp.NewTool("send_message",
-		mcp.WithDescription("Send a new WhatsApp text message to a person or group; recipients see it as a fresh message from the paired account and the row is also stored in the local cache. Reversible via delete_message (revoke) or edit_message (correct text); to quote a previous message use send_reply, for emoji acknowledgement use send_reaction. Returns a JSON object `{Success, Message, ID}` where `ID` is the WhatsApp message ID on success."),
+		mcp.WithDescription("Send a new WhatsApp text message to a person or group; recipients see it as a fresh message from the paired account, the row is also stored in the local cache, and the text goes out plain unless the daemon runs with `-enable-link-previews`, in which case the first http(s) URL gets a preview card fetched from that public page (plain text if the fetch fails). Reversible via delete_message (revoke) or edit_message (correct text); to quote a previous message use send_reply, for emoji acknowledgement use send_reaction. Returns a JSON object `{Success, Message, ID}` where `ID` is the WhatsApp message ID on success."),
 		mcp.WithString("recipient", mcp.Required(), mcp.Description(recipientDesc)),
 		mcp.WithString("message", mcp.Required(), mcp.Description("message body text")),
 		mcp.WithArray("mentions", mcp.Items(map[string]any{"type": "string"}), mcp.Description("group-only mentions as full non-device participant JIDs (`<digits>@s.whatsapp.net` or `<digits>@lid`), each member at most once, with a standalone `@<digits>` token using the group's addressing mode in the message; defaults to no mentions")),
 		mcp.WithBoolean("mark_chat_read", mcp.DefaultBool(false), mcp.Description("if true, also ack recent incoming messages in the chat to clear the unread badge (defaults to false)")),
+		mcp.WithBoolean("link_preview", mcp.DefaultBool(true), mcp.Description("when server previews are enabled (off by default), fetch the first http(s) URL and its thumbnail, revealing the daemon IP to both hosts (defaults to true); set false to skip both requests")),
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(false),
@@ -50,7 +58,7 @@ func (s *Server) registerSendMessage() {
 			return mcp.NewToolResultError("recipient must be provided"), nil
 		}
 		ctx = withRateLimitOverride(ctx, req)
-		r := s.client.SendWithMentions(ctx, a.Recipient, a.Message, a.Mentions)
+		r := s.client.SendWithMentions(ctx, a.Recipient, a.Message, a.Mentions, a.linkPreview())
 		s.maybeMarkChatRead(ctx, r, a.Recipient, a.MarkChatRead)
 		return resultJSON(r)
 	}))

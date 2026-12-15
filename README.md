@@ -183,7 +183,7 @@ For `recipient`, use phone digits without a leading `+`, spaces or punctuation, 
 
 | Tool | Purpose |
 |---|---|
-| `send_message` | Send a text message to a phone number or JID, with optional group mentions |
+| `send_message` | Send a text message to a phone number or JID, with optional group mentions; `link_preview: bool` (default true) applies only when the daemon has [link previews](#link-previews) enabled (off by default) |
 | `send_file` | Send image/video/document/raw audio, or send a static WebP sticker with `as_sticker: true`. `view_once: true` applies to image/video/audio |
 | `send_audio_message` | Send a voice note (auto-converts via ffmpeg if not `.ogg` Opus); supports `view_once: bool` |
 | `send_poll` | Send a poll with a question and 2+ options; `selectable_count` controls how many options a voter may pick. Generates the 32-byte `MessageSecret` required for votes to decrypt |
@@ -295,6 +295,7 @@ Global flags go **before** the subcommand: `./bin/whatsapp-mcp -store /path/to/s
 - `-allowed-chats` (env `WHATSAPP_MCP_ALLOWED_CHATS`): restrict every tool and media resource to a fixed list of chats — comma-separated phone numbers (digits), individual JIDs, LIDs or group JIDs. Each direct chat matches in both its phone-number and LID form. List and search tools return only these chats, tools that target another chat are refused, and account-wide tools (blocklist, privacy, status message, presence, create or join groups, labels) are removed. Unreviewed tools fail closed. The local cache still stores every chat; the restriction applies to what MCP clients can see and do. Pair the device before starting this mode: `/pair`, pairing status and automatic re-pairing are disabled, including after logout. Group discovery lists only permitted groups. Messages show sender identifiers without looking up private contact names. Backfill uses a single verified cached chat address and refuses ambiguous anchors. Group participant updates never send fallback direct invitations. Sender JIDs supplied to reply, reaction or read operations must also be allowed. A supplied list must contain at least one valid chat. Cannot be combined with `-transfer-addr`.
 - `-enable-labels` (env `WHATSAPP_MCP_LABELS=1`, default off): enable WhatsApp Business label event capture, one-time initial sync, and four read-only label tools. The flag is set before connecting; it is not changed during a live sync.
 - `-full-history` (env `WHATSAPP_MCP_FULL_HISTORY`): ask for a full history sync when pairing through `/pair`. Also accepted by `login` (see [Full history at pairing](#full-history-at-pairing)).
+- `-enable-link-previews` (env `WHATSAPP_MCP_LINK_PREVIEWS=1`, default off): attach link preview cards to `send_message` text; see [Link previews](#link-previews).
 
 Environment only:
 
@@ -317,6 +318,15 @@ For an archive or summarisation client, start with the explicit read-only mode:
 ```bash
 ./bin/whatsapp-mcp serve -read-only
 ```
+
+### Link previews
+
+Off by default: `send_message` sends plain text and fetches nothing. With `-enable-link-previews`, a `send_message` whose text contains an http(s) URL gets a preview card, as on a phone. The daemon fetches the first URL with the User-Agent `whatsapp-mcp link preview`, reads `og:title`, `og:description` and `og:image` (falling back to `<title>` and the meta description) and sends the text with the title, description and a JPEG thumbnail about 100 px wide. YouTube cards are marked as video previews. Short links that redirect across sites, including some `youtu.be` links, are sent as plain text.
+
+- The page and the image share a 5-second budget, each response is capped at 1 MiB, and at most 3 same-origin redirects are followed without a Referer header. Cross-origin redirects and URLs containing userinfo are refused. No cookies or proxy settings are used.
+- Every connection, including each redirect, must resolve to a public address, by the same check as `send_file_from_url`, so the daemon cannot be used to reach the local network.
+- Any failure sends the plain text unchanged. A missing or undecodable image (only JPEG, PNG and GIF are decoded) still sends the card without a thumbnail.
+- Both the linked site and any separate public thumbnail host chosen by that site see the daemon's IP address. The linked site receives the full request path and query, including any access token. Avoid previews for sensitive or single-use links. With previews enabled, `link_preview: false` sends one message without fetching.
 
 ## Sending and receiving files
 

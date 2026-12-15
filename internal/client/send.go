@@ -35,15 +35,21 @@ type SendMediaOptions struct {
 	MediaPath string
 	ViewOnce  bool
 	AsSticker bool
+	// linkPreview asks a text send (no MediaPath) to attach a link preview;
+	// only Send sets it.
+	linkPreview bool
 }
 
-// Send sends a text message.
-func (c *Client) Send(ctx context.Context, recipient, message string) SendResult {
-	return c.send(ctx, SendMediaOptions{Recipient: recipient, Caption: message})
+// Send sends a text message. When linkPreview is true and the daemon has
+// link previews enabled, the first http(s) URL in message gets a preview card;
+// if the preview cannot be built in time the text goes out plain.
+func (c *Client) Send(ctx context.Context, recipient, message string, linkPreview bool) SendResult {
+	return c.send(ctx, SendMediaOptions{Recipient: recipient, Caption: message, linkPreview: linkPreview})
 }
 
 // SendMediaWithOptions is the extensible entry point for media sends.
 func (c *Client) SendMediaWithOptions(ctx context.Context, opts SendMediaOptions) SendResult {
+	opts.linkPreview = false
 	return c.send(ctx, opts)
 }
 
@@ -53,7 +59,7 @@ func (c *Client) send(ctx context.Context, opts SendMediaOptions) SendResult {
 		return SendResult{Message: "as_sticker requires media_path and cannot be combined with caption or view_once"}
 	}
 	wa := c.waClient()
-	if !wa.IsConnected() {
+	if !c.isConnected() {
 		return SendResult{Success: false, Message: "Not connected to WhatsApp"}
 	}
 
@@ -97,6 +103,8 @@ func (c *Client) sendPrepared(ctx context.Context, wa *whatsmeow.Client, recipie
 			}
 			return SendResult{Message: err.Error()}
 		}
+	} else if ext := c.textLinkPreview(ctx, opts); ext != nil {
+		msg.ExtendedTextMessage = ext
 	} else {
 		msg.Conversation = proto.String(opts.Caption)
 	}
@@ -119,6 +127,25 @@ func (c *Client) sendPayload(ctx context.Context, wa *whatsmeow.Client, recipien
 		Message: fmt.Sprintf("Message sent to %s", opts.Recipient),
 		ID:      resp.ID,
 	}
+}
+
+// textLinkPreview returns the ExtendedTextMessage carrying a link preview for
+// a text send, or nil to send plain text: previews off for the daemon or the
+// call, no URL in the text, or any failure building the preview.
+func (c *Client) textLinkPreview(ctx context.Context, opts SendMediaOptions) *waProto.ExtendedTextMessage {
+	if c.linkPreview == nil || !opts.linkPreview || opts.MediaPath != "" {
+		return nil
+	}
+	matched := firstURL(opts.Caption)
+	if matched == "" {
+		return nil
+	}
+	ext, err := c.linkPreview.build(ctx, opts.Caption)
+	if err != nil {
+		c.log.Infof("Link preview skipped: preview unavailable")
+		return nil
+	}
+	return ext
 }
 
 // checkSendRate applies the daemon-side rate limit to an outbound message —
