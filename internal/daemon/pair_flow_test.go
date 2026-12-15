@@ -382,7 +382,7 @@ func (c *candidateFixture) Accept(ctx context.Context) error {
 	}
 	return c.acceptErr
 }
-func (c *candidateFixture) Disconnect()                  { c.disconnected.Store(true) }
+func (c *candidateFixture) Disconnect() { c.disconnected.Store(true) }
 func (c *candidateFixture) PairPhone(context.Context, string) (string, error) {
 	return "active code", nil
 }
