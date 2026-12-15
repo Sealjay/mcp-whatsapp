@@ -97,6 +97,18 @@ func (l redactingLogger) Errorf(msg string, args ...interface{}) {
 	l.inner.Errorf("%s", l.line(msg, args))
 }
 func (l redactingLogger) Warnf(msg string, args ...interface{}) {
+	// whatsmeow prints the message ID and raw placeholder type before
+	// dispatch. The event handler logs the same warning without either.
+	switch {
+	case strings.HasPrefix(msg, "Unavailable message "):
+		return
+	case strings.Contains(msg, "item #%d of response to %s"):
+		// Malformed phone responses include the request ID and parser details.
+		msg, args = "Invalid phone resend response", nil
+	case strings.HasPrefix(msg, "Failed to send acknowledgement for ") && len(args) > 1:
+		// Both message and peer acknowledgements end with the failure reason.
+		msg, args = "Failed to send acknowledgement: %v", args[len(args)-1:]
+	}
 	l.inner.Warnf("%s", l.line(msg, args))
 }
 func (l redactingLogger) Infof(msg string, args ...interface{}) {
