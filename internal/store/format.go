@@ -58,8 +58,30 @@ func (s *Store) formatMessage(ctx context.Context, m Message, showChatInfo, reso
 		b.WriteString(" ")
 		b.WriteString(formatQuote(m))
 	}
+	if len(m.Reactions) > 0 {
+		b.WriteString(" ")
+		b.WriteString(formatReactions(m.Reactions))
+	}
 	b.WriteString("\n")
 
+	return b.String()
+}
+
+func formatReactions(reactions []ReactionSummary) string {
+	var b strings.Builder
+	b.WriteString("[reactions: ")
+	for i, reaction := range reactions {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(strconv.Quote(reaction.Emoji))
+		b.WriteString(" x")
+		b.WriteString(strconv.Itoa(reaction.Count))
+		if reaction.ByMe {
+			b.WriteString(" (you)")
+		}
+	}
+	b.WriteString("]")
 	return b.String()
 }
 

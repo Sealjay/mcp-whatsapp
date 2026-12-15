@@ -85,7 +85,7 @@ type listMessagesArgs struct {
 
 func (s *Server) registerListMessages() {
 	tool := mcp.NewTool("list_messages",
-		mcp.WithDescription("Search and page through cached WhatsApp messages, optionally filtering by chat, sender, time range, and substring; can include surrounding context messages. Normally offline and side-effect-free; opting into backfill sends a bounded history request to your own phone and stores any asynchronously delivered messages, including in read-only mode. Use get_message_context to expand around a single known message ID, or request_sync for manual history requests. Returns a human-readable formatted text block listing matching messages and, when more results remain, a `next_cursor` line; edited messages show an `[edited]` marker and messages deleted for everyone keep their text behind a `[deleted <time> UTC]` marker. Each line reports `read_state`: `read_by_me` for confirmed incoming reads, `read_by_other` for at least one recipient reading an outgoing message or `unknown` without evidence; replies include available quotes. Continue stable walks with that `next_cursor` passed back as `cursor`, because the legacy `page` offset can repeat or miss messages when new messages arrive between calls."),
+		mcp.WithDescription("Search cached WhatsApp messages by chat, sender, time or text, or use get_message_context for one known ID. This is read-only and offline unless you opt into backfill, which requests history from your phone and caches any replies even in read-only mode; use request_sync for manual requests. Returns text with optional context, reply quotes, reaction counts (yours marked), edit and deletion markers, and `read_state` (`read_by_me`, `read_by_other` or `unknown`); pass `next_cursor` as `cursor` for stable paging as messages arrive."),
 		mcp.WithBoolean("backfill", mcp.Description("opt in to a bounded asynchronous history request for one unfiltered first page; default false")),
 		mcp.WithString("after", mcp.Description("ISO-8601 UTC lower bound on message timestamp (exclusive)")),
 		mcp.WithString("before", mcp.Description("ISO-8601 UTC upper bound on message timestamp (exclusive)")),
@@ -204,7 +204,7 @@ type listChatsArgs struct {
 
 func (s *Server) registerListChats() {
 	tool := mcp.NewTool("list_chats",
-		mcp.WithDescription(offlineSafePrefix+"List cached WhatsApp chats (1:1 and group), optionally filtered by name substring and sorted by recency or alphabetic name. Read-only; no side effects. Use get_chat for a single chat by JID, list_groups for groups only. Returns a JSON array of chat objects (each with JID, name, last-message metadata when requested)."),
+		mcp.WithDescription(offlineSafePrefix+"List cached chats as a JSON array, filtered by name and sorted by activity or name. For chats waiting for a reply, keep incoming previews where both `last_is_from_me` and `last_incoming_reacted_by_me` are false. Use get_chat for one JID or list_groups for groups only."),
 		mcp.WithString("query", mcp.Description("case-insensitive substring to match against chat name")),
 		mcp.WithNumber("limit", mcp.DefaultNumber(20), mcp.Description("max chats to return (default 20)")),
 		mcp.WithNumber("page", mcp.DefaultNumber(0), mcp.Description("zero-based page index for paging through results (default 0)")),
@@ -242,7 +242,7 @@ type getChatArgs struct {
 
 func (s *Server) registerGetChat() {
 	tool := mcp.NewTool("get_chat",
-		mcp.WithDescription(offlineSafePrefix+"Fetch metadata for a single cached chat by JID. Read-only; no side effects. Use list_chats to discover chat JIDs, or get_group_info for live group metadata. Returns a JSON object describing the chat (JID, name, last-message metadata when requested), or the JSON literal `null` when the chat is not in the cache."),
+		mcp.WithDescription(offlineSafePrefix+"Fetch metadata for a single cached chat by JID. Read-only; no side effects. Use list_chats to discover chat JIDs, or get_group_info for live group metadata. Returns a JSON object with chat metadata and `last_incoming_reacted_by_me` independently of the optional preview, or the JSON literal `null` when the chat is not in the cache."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
 		mcp.WithBoolean("include_last_message", mcp.DefaultBool(true), mcp.Description("if true, include the chat's most recent message in the result (defaults to true)")),
 		mcp.WithReadOnlyHintAnnotation(true),
@@ -252,6 +252,7 @@ func (s *Server) registerGetChat() {
 	)
 	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a getChatArgs) (*mcp.CallToolResult, error) {
 		include := a.IncludeLastMessage == nil || *a.IncludeLastMessage
+		var allowed []string
 		forms := []string{a.ChatJID}
 		if s.allow != nil {
 			jid, err := canonicalChatJID(a.ChatJID)
@@ -259,9 +260,10 @@ func (s *Server) registerGetChat() {
 				return mcp.NewToolResultError(errChatNotAllowed.Error()), nil
 			}
 			forms = s.allow.allowedForms(ctx, jid)
+			allowed = forms
 		}
 		for _, jid := range forms {
-			chat, err := s.client.Store().GetChat(ctx, jid, include)
+			chat, err := s.client.Store().GetChatIn(ctx, allowed, jid, include)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}

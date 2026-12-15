@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -141,33 +142,55 @@ func (s *Store) ListChatsByLabel(ctx context.Context, labelID string, limit, pag
 	if err != nil {
 		return nil, err
 	}
-	seen := make(map[string]bool, len(cached))
 	all := make([]LabeledChat, 0, len(cached))
 	for _, c := range cached {
-		seen[c.JID] = true
 		all = append(all, LabeledChat{Chat: c, Cached: true})
 	}
 
-	rows, err := s.db.QueryContext(ctx, "SELECT chat_jid FROM chat_labels WHERE label_id = ? ORDER BY chat_jid", labelID)
+	rows, err := s.db.QueryContext(ctx, `SELECT chat_jid FROM chat_labels WHERE label_id = ?
+        AND NOT EXISTS (SELECT 1 FROM chats WHERE jid = chat_labels.chat_jid)
+        ORDER BY chat_jid`, labelID)
 	if err != nil {
 		return nil, fmt.Errorf("list label associations: %w", err)
 	}
 	defer rows.Close()
+	var missing []string
 	for rows.Next() {
 		var jid string
 		if err := rows.Scan(&jid); err != nil {
 			return nil, err
 		}
-		if seen[jid] {
-			continue
+		missing = append(missing, jid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	// A label can name the LID even when only the phone address has history,
+	// or vice versa. Keep the labelled JID so get_chat_labels still works.
+	for _, jid := range missing {
+		if forms := s.knownForms(ctx, jid); len(forms) > 1 {
+			c, err := scanChatRow(s.db.QueryRowContext(ctx, chatSelectSQL("c", false)+" WHERE c.jid = ?", forms[1]))
+			if err == nil {
+				c.JID = jid
+				c.PhoneNumber = s.ResolveJIDToPhone(jid)
+				all = append(all, LabeledChat{Chat: c, Cached: true})
+				continue
+			}
+			if err != sql.ErrNoRows {
+				return nil, err
+			}
 		}
 		c := Chat{JID: jid, Name: s.addressBookName(ctx, jid), IsGroup: strings.HasSuffix(jid, "@g.us")}
 		c.PhoneNumber = s.ResolveJIDToPhone(jid)
 		all = append(all, LabeledChat{Chat: c, Cached: false})
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
+	sort.SliceStable(all, func(i, j int) bool {
+		if all[i].Cached != all[j].Cached {
+			return all[i].Cached
+		}
+		return all[i].LastMessageTime.After(all[j].LastMessageTime)
+	})
 
 	if page > len(all)/limit {
 		return []LabeledChat{}, nil
@@ -180,13 +203,21 @@ func (s *Store) ListChatsByLabel(ctx context.Context, labelID string, limit, pag
 	if remaining := len(all) - start; limit < remaining {
 		end = start + limit
 	}
-	return all[start:end], nil
+	pageChats := all[start:end]
+	for i := range pageChats {
+		if !pageChats[i].Cached {
+			continue
+		}
+		if err := s.fillChatState(ctx, &pageChats[i].Chat, includeLastMessage, nil); err != nil {
+			return nil, err
+		}
+	}
+	return pageChats, nil
 }
 
 func (s *Store) queryCachedLabeledChats(ctx context.Context, labelID string, includeLastMessage bool) ([]Chat, error) {
 	q := chatSelectSQL("chats", includeLastMessage) +
-		" WHERE chats.jid IN (SELECT chat_jid FROM chat_labels WHERE label_id = ?)" +
-		" ORDER BY chats.last_message_time DESC"
+		" WHERE chats.jid IN (SELECT chat_jid FROM chat_labels WHERE label_id = ?) ORDER BY chats.jid"
 	rows, err := s.db.QueryContext(ctx, q, labelID)
 	if err != nil {
 		return nil, fmt.Errorf("list chats by label: %w", err)
