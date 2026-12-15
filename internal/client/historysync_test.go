@@ -1,6 +1,8 @@
 package client
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/mcp/render"
+
 	"bytes"
 	"context"
 	"database/sql"
@@ -1107,7 +1109,7 @@ func TestCombinedHistoryCaptionsContactCardsAndRedaction(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		formatted := s.FormatMessage(context.Background(), result.Message, false)
+		formatted := render.Message(result.Message, false, nil)
 		if result.Message.Content != tc.want || !strings.Contains(formatted, "[ID: "+tc.id+"]") || !strings.Contains(formatted, tc.want) {
 			t.Fatalf("%s lost content or ID: %q", tc.id, formatted)
 		}

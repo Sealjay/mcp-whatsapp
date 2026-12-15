@@ -34,20 +34,16 @@ func (s *Store) RecordMessageReads(ctx context.Context, owner, chat, reader stri
 	return tx.Commit()
 }
 
-func (s *Store) readState(ctx context.Context, m Message, evidence string) (string, error) {
-	if evidence == "[]" {
+func readState(m Message, alias string) (string, error) {
+	if m.readEvidence == "[]" {
 		return "unknown", nil
 	}
 	var chats []string
-	if err := json.Unmarshal([]byte(evidence), &chats); err != nil {
+	if err := json.Unmarshal([]byte(m.readEvidence), &chats); err != nil {
 		return "", fmt.Errorf("decode message read evidence: %w", err)
 	}
-	if !slices.Contains(chats, m.ChatJID) {
-		// Resolve aliases at read time so a mapping received after the receipt works.
-		alias, err := s.pollChatAlias(ctx, m.ChatJID)
-		if err != nil || !slices.Contains(chats, alias) {
-			return "unknown", nil
-		}
+	if !slices.Contains(chats, m.ChatJID) && (alias == "" || !slices.Contains(chats, alias)) {
+		return "unknown", nil
 	}
 	if m.IsFromMe {
 		return "read_by_other", nil

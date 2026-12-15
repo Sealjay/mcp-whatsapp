@@ -64,7 +64,7 @@ func TestResolveSenderPhone(t *testing.T) {
 		"":             "",
 	}
 	for in, want := range cases {
-		if got := s.resolveSenderPhone(in); got != want {
+		if got := senderPhone(in, s.pageAliases(t.Context(), []string{in + "@lid"})); got != want {
 			t.Errorf("resolveSenderPhone(%q) = %q, want %q", in, got, want)
 		}
 	}

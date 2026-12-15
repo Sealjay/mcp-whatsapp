@@ -235,26 +235,6 @@ func (s *Store) queryCachedLabeledChats(ctx context.Context, labelID string, inc
 	return result, rows.Err()
 }
 
-// addressBookName returns the best synced contact name for a JID, or "".
-func (s *Store) addressBookName(ctx context.Context, jid string) string {
-	if s.whatsmeowDB == nil {
-		return ""
-	}
-	var full, push, biz sql.NullString
-	err := s.whatsmeowDB.QueryRowContext(ctx,
-		"SELECT full_name, push_name, business_name FROM whatsmeow_contacts WHERE their_jid = ? LIMIT 1", jid).
-		Scan(&full, &push, &biz)
-	if err != nil {
-		return ""
-	}
-	for _, v := range []sql.NullString{full, biz, push} {
-		if v.Valid && v.String != "" {
-			return v.String
-		}
-	}
-	return ""
-}
-
 // LabelsForChat returns the non-deleted labels attached to a chat.
 func (s *Store) LabelsForChat(ctx context.Context, chatJID string) ([]Label, error) {
 	rows, err := s.db.QueryContext(ctx, `

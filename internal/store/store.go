@@ -37,19 +37,20 @@ func ChmodBestEffort(path string, mode os.FileMode) error {
 
 // Message mirrors the on-wire shape used by downstream consumers.
 type Message struct {
-	Event       *CalendarEvent `json:"-"`
-	ID          string         `json:"id"`
-	ChatJID     string         `json:"chat_jid"`
-	Sender      string         `json:"sender"`                 // bare phone/user part
-	SenderPhone string         `json:"sender_phone,omitempty"` // full phone if resolvable
-	Content     string         `json:"content"`
-	Timestamp   time.Time      `json:"timestamp"`
-	IsFromMe    bool           `json:"is_from_me"`
-	ReadState   string         `json:"read_state"`
-	IsGroup     bool           `json:"is_group"`
-	MediaType   string         `json:"media_type,omitempty"`
-	Filename    string         `json:"filename,omitempty"`
-	URL         string         `json:"url,omitempty"`
+	readEvidence string
+	Event        *CalendarEvent `json:"-"`
+	ID           string         `json:"id"`
+	ChatJID      string         `json:"chat_jid"`
+	Sender       string         `json:"sender"`                 // bare phone/user part
+	SenderPhone  string         `json:"sender_phone,omitempty"` // full phone if resolvable
+	Content      string         `json:"content"`
+	Timestamp    time.Time      `json:"timestamp"`
+	IsFromMe     bool           `json:"is_from_me"`
+	ReadState    string         `json:"read_state"`
+	IsGroup      bool           `json:"is_group"`
+	MediaType    string         `json:"media_type,omitempty"`
+	Filename     string         `json:"filename,omitempty"`
+	URL          string         `json:"url,omitempty"`
 	// DirectPath is the CDN path (starting with `/`, including the signed
 	// `?ccb=&oh=&oe=&_nc_sid=` auth query) captured verbatim from the
 	// WhatsApp media protobuf at receive/send time. When present, the
@@ -79,15 +80,17 @@ type Message struct {
 
 // Chat is a cached WhatsApp chat.
 type Chat struct {
-	JID                     string    `json:"jid"`
-	Name                    string    `json:"name"`
-	LastMessageTime         time.Time `json:"last_message_time"`
-	LastMessage             string    `json:"last_message,omitempty"`
-	LastSender              string    `json:"last_sender,omitempty"`
-	LastIsFromMe            bool      `json:"last_is_from_me"`
-	LastIncomingReactedByMe bool      `json:"last_incoming_reacted_by_me"`
-	PhoneNumber             string    `json:"phone_number,omitempty"`
-	IsGroup                 bool      `json:"is_group"`
+	LastEdited              bool       `json:"-"`
+	LastRevokedAt           *time.Time `json:"-"`
+	JID                     string     `json:"jid"`
+	Name                    string     `json:"name"`
+	LastMessageTime         time.Time  `json:"last_message_time"`
+	LastMessage             string     `json:"last_message,omitempty"`
+	LastSender              string     `json:"last_sender,omitempty"`
+	LastIsFromMe            bool       `json:"last_is_from_me"`
+	LastIncomingReactedByMe bool       `json:"last_incoming_reacted_by_me"`
+	PhoneNumber             string     `json:"phone_number,omitempty"`
+	IsGroup                 bool       `json:"is_group"`
 }
 
 type ReactionSummary struct {
@@ -119,8 +122,8 @@ type Store struct {
 	db            *sql.DB
 	sendLedger    *sql.DB
 	sendLedgerKey func() ([32]byte, error)
-	whatsmeowDB   *sql.DB
-	dir           string
+	waReader
+	dir string
 	// ponytail: serialize message writes, deletion markers and archive publication per store.
 	messageWriteMu sync.Mutex
 }

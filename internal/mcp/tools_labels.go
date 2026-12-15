@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/mcp/render"
+
 	"context"
 	"fmt"
 
@@ -70,6 +72,9 @@ func (s *Server) registerListChatsByLabel() {
 		chats, err := s.client.Store().ListChatsByLabel(ctx, label.ID, a.Limit, a.Page, includeLast)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
+		}
+		for i := range chats {
+			render.Preview(&chats[i].Chat)
 		}
 		return resultJSON(chats)
 	}))

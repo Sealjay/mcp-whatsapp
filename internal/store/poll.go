@@ -93,38 +93,6 @@ func (s *Store) GetPollOrigin(ctx context.Context, messageID, chatJID string) (s
 	return sender, isFromMe, nil
 }
 
-// PollWireOrigin reads the exact account-owned key recorded by whatsmeow.
-func (s *Store) PollWireOrigin(ctx context.Context, deviceJID, chatJID, messageID string) (string, string, error) {
-	if s.whatsmeowDB == nil {
-		return "", "", sql.ErrNoRows
-	}
-	alias, err := s.pollChatAlias(ctx, chatJID)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", "", err
-	}
-	rows, err := s.whatsmeowDB.QueryContext(ctx, `SELECT chat_jid, sender_jid FROM whatsmeow_message_secrets
-		WHERE our_jid = ? AND chat_jid IN (?, ?) AND message_id = ? AND length(key) = 32 LIMIT 2`,
-		deviceJID, chatJID, alias, messageID)
-	if err != nil {
-		return "", "", err
-	}
-	defer rows.Close()
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return "", "", err
-		}
-		return "", "", sql.ErrNoRows
-	}
-	var chat, sender string
-	if err := rows.Scan(&chat, &sender); err != nil {
-		return "", "", err
-	}
-	if rows.Next() {
-		return "", "", errors.New("poll has more than one recorded wire identity")
-	}
-	return chat, sender, rows.Err()
-}
-
 // StorePollVote records a voter's latest selection for a poll. voterJID must
 // be the full normalised JID string. Replays of older PollUpdateMessages are
 // ignored: a vote is only overwritten when the incoming timestamp is >= the
@@ -278,38 +246,6 @@ func (s *Store) QueuePendingPollVote(ctx context.Context, vote PendingPollVote) 
 		return nil, 0, err
 	}
 	return &vote, evicted, nil
-}
-
-// pollChatAlias returns the other address of a phone-number or LID JID (the LID
-// of a phone number, or the phone number of a LID). It only trusts the local
-// PN/LID map: an unknown mapping is sql.ErrNoRows, which is distinct from a
-// database failure (that must not acknowledge pending poll votes, for
-// example). Groups and other servers have no alias.
-func (s *Store) pollChatAlias(ctx context.Context, chat string) (string, error) {
-	jid, err := types.ParseJID(chat)
-	if err != nil {
-		return "", err
-	}
-	if s.whatsmeowDB == nil {
-		return "", sql.ErrNoRows
-	}
-	var query, server string
-	switch jid.Server {
-	case types.HiddenUserServer:
-		query, server = "SELECT pn FROM whatsmeow_lid_map WHERE lid = ?", types.DefaultUserServer
-	case types.DefaultUserServer:
-		query, server = "SELECT lid FROM whatsmeow_lid_map WHERE pn = ?", types.HiddenUserServer
-	default:
-		return "", sql.ErrNoRows
-	}
-	var user string
-	if err := s.whatsmeowDB.QueryRowContext(ctx, query, jid.User).Scan(&user); err != nil {
-		return "", err
-	}
-	if user == "" {
-		return "", sql.ErrNoRows
-	}
-	return types.NewJID(user, server).String(), nil
 }
 
 // ResolvePollChat returns the actual cached key, preferring the observed chat.

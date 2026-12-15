@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 )
@@ -44,9 +43,8 @@ func TestReactionCurrentStateAndChatFlag(t *testing.T) {
 	if len(msgs) != 2 || len(msgs[1].Reactions) != 2 {
 		t.Fatalf("messages/reactions = %+v", msgs)
 	}
-	formatted := s.FormatMessagesList(ctx, []Message{msgs[1]}, false)
-	if !strings.Contains(formatted, `[reactions: "❤️" x1 (you), "👍" x1]`) || strings.Contains(formatted, "15550000003") {
-		t.Fatalf("reaction output leaked identity or lost summary: %s", formatted)
+	if rs := msgs[1].Reactions; rs[0] != (ReactionSummary{Emoji: "❤️", Count: 1, ByMe: true}) || rs[1] != (ReactionSummary{Emoji: "👍", Count: 1}) {
+		t.Fatalf("reaction summaries: %+v", rs)
 	}
 	chats, err := s.ListChats(ctx, "", 5, 0, true, "")
 	if err != nil {
