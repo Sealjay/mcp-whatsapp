@@ -7,6 +7,7 @@ import (
 	"time"
 
 	waProto "go.mau.fi/whatsmeow/binary/proto"
+	wmstore "go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
@@ -239,4 +240,48 @@ func TestHandleMessage_MediaCaptionStoredAndSearchable(t *testing.T) {
 	if content != "" {
 		t.Errorf("caption-less image content = %q, want empty", content)
 	}
+}
+
+func TestLiveHandlerIgnoresUnrequestedPhoneReplies(t *testing.T) {
+	c, s := newEditTestClient(t)
+	c.wa.Store.Contacts = wmstore.NoopDevice.Contacts
+	c.StartEventHandler()
+	entry := historyMsg(historyKey(aliceJID.String(), "original", false, ""), text("hello"))
+	raw, err := proto.Marshal(entry.Message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phone := c.wa.Store.ID.ToNonAD()
+	info := &types.MessageInfo{
+		MessageSource: types.MessageSource{Chat: phone, Sender: phone, IsFromMe: true},
+		ID:            "envelope", Timestamp: liveTS,
+	}
+	response := &waProto.PeerDataOperationRequestResponseMessage{
+		PeerDataOperationRequestType: waProto.PeerDataOperationRequestType_PLACEHOLDER_MESSAGE_RESEND.Enum(),
+		PeerDataOperationResult: []*waProto.PeerDataOperationRequestResponseMessage_PeerDataOperationResult{{
+			PlaceholderMessageResendResponse: &waProto.PeerDataOperationRequestResponseMessage_PeerDataOperationResult_PlaceholderMessageResendResponse{WebMessageInfoBytes: raw},
+		}},
+	}
+	payload := &waProto.Message{ProtocolMessage: &waProto.ProtocolMessage{
+		Type:                                    waProto.ProtocolMessage_PEER_DATA_OPERATION_REQUEST_RESPONSE_MESSAGE.Enum(),
+		PeerDataOperationRequestResponseMessage: response,
+	}}
+	// whatsmeow dispatches the enclosed message and then the envelope, even
+	// when the phone omits the request ID.
+	wa := c.wa.DangerousInternals()
+	for _, id := range []*string{proto.String("unrequested"), nil} {
+		response.StanzaID = id
+		wa.HandleDecryptedMessage(t.Context(), info, payload, 0)
+		if _, ok := readCached(t, s, aliceJID, "original"); ok {
+			t.Errorf("stored unsolicited resend with request ID %q", response.GetStanzaID())
+		}
+		if chat, err := s.GetChat(t.Context(), phone.String(), false); err != nil || chat != nil {
+			t.Errorf("phone envelope created a chat: %+v, err=%v", chat, err)
+		}
+	}
+	runHistorySync(c, aliceJID.String(), entry)
+	mustCached(t, s, aliceJID, "original")
+	sender := &types.MessageInfo{MessageSource: types.MessageSource{Chat: aliceJID, Sender: aliceJID}, ID: "retry", Timestamp: liveTS}
+	wa.HandleDecryptedMessage(t.Context(), sender, text("ordinary sender retry"), 1)
+	mustCached(t, s, aliceJID, "retry")
 }

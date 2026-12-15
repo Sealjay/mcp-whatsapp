@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	waBinary "go.mau.fi/whatsmeow/binary"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/types"
@@ -136,4 +137,41 @@ func TestEventLogs_DebugShowsNames(t *testing.T) {
 	// (Redactor.JID treats long group IDs the same way).
 	assertLogExcludes(t, logs, logTestDMUser, logTestGroupUser)
 	assertLogIncludes(t, logs, "*****00123@s.whatsapp.net", "*****00042@g.us")
+}
+
+func TestUnavailableMessageWarnings(t *testing.T) {
+	c, _ := newEditTestClient(t)
+	var buf bytes.Buffer
+	c.log = &stderrLogger{out: &buf, mod: "test"}
+	c.wa = newWAClient(c.wa.Store, c.log, c.redactor, false)
+	c.StartEventHandler()
+	if c.wa.AutomaticMessageRerequestFromPhone {
+		t.Fatal("automatic account-wide recovery enabled")
+	}
+	// Exercise the library warning, event and failed acknowledgement offline.
+	c.wa.SynchronousAck = true
+	wa := c.wa.DangerousInternals()
+	info := &types.MessageInfo{MessageSource: types.MessageSource{Chat: aliceJID, Sender: aliceJID}, ID: "message-id", Timestamp: liveTS}
+	wa.DecryptMessages(t.Context(), info, &waBinary.Node{
+		Tag:     "message",
+		Attrs:   waBinary.Attrs{"id": info.ID, "from": aliceJID},
+		Content: []waBinary.Node{{Tag: "unavailable", Attrs: waBinary.Attrs{"type": "raw-type"}}},
+	})
+	wa.DispatchEvent(&events.UndecryptableMessage{})
+	assertLogIncludes(t, buf.String(), "unavailable on this device", "could not be decrypted", "Failed to send acknowledgement", "not connected")
+	assertLogExcludes(t, buf.String(), "raw-type", info.ID, aliceJID.User, "resend")
+}
+
+func TestPhoneResponseWarnings(t *testing.T) {
+	c, _ := newEditTestClient(t)
+	var buf bytes.Buffer
+	wa := newWAClient(c.wa.Store, &stderrLogger{out: &buf, mod: "test", min: logLevelToInt["WARN"]}, c.redactor, false)
+	wa.DangerousInternals().HandlePlaceholderResendResponse(&waProto.PeerDataOperationRequestResponseMessage{
+		StanzaID:                proto.String("private-request-id"),
+		PeerDataOperationResult: []*waProto.PeerDataOperationRequestResponseMessage_PeerDataOperationResult{{}},
+	})
+	// The peer acknowledgement runs asynchronously in whatsmeow.
+	wa.Log.Warnf("Failed to send acknowledgement for protocol message %s: %v", "private-envelope-id", "offline")
+	assertLogExcludes(t, buf.String(), "private-request-id", "private-envelope-id")
+	assertLogIncludes(t, buf.String(), "Invalid phone resend response", "Failed to send acknowledgement: offline")
 }
