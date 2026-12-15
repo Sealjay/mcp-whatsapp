@@ -670,7 +670,7 @@ func TestTextSendLostAcknowledgement(t *testing.T) {
 		return whatsmeow.SendResponse{}, fmt.Errorf("private transport detail: %w", context.DeadlineExceeded)
 	}
 	to := types.NewJID("447700900001", types.DefaultUserServer)
-	r := c.sendPrepared(t.Context(), c.waClient(), to, SendMediaOptions{Recipient: to.String(), Caption: "test"}, false)
+	r := c.sendPrepared(t.Context(), c.waClient(), to, SendMediaOptions{Recipient: to.String(), Caption: "test"})
 	if attempts != 1 || r.Success || r.ID != "" || r.Message != "WhatsApp send outcome is unknown. Check the chat before trying again." {
 		t.Fatalf("attempts=%d: %+v", attempts, r)
 	}

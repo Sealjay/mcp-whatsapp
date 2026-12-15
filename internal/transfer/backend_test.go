@@ -27,7 +27,7 @@ func (c backendTestClient) AdmitTransferSend(ctx context.Context, opts port.Send
 }
 
 func (c backendTestClient) PrepareTransferMedia(context.Context, string, string) (port.PreparedTransferMedia, error) {
-	if c.media.Open == nil {
+	if c.media.MediaFile == nil {
 		return port.PreparedTransferMedia{}, errors.New("media unavailable")
 	}
 	return c.media, nil
@@ -43,9 +43,9 @@ func TestBackendConsumesImportOnceAndCleansStage(t *testing.T) {
 		if opts.Recipient != "447700000001" || opts.Caption != "sample" || !opts.ViewOnce || !markRead {
 			t.Fatalf("wrong admitted options: %+v, %t", opts, markRead)
 		}
-		return port.AdmittedTransferSend{
-			Valid: func() bool { return valid },
-			Send: func(_ context.Context, path string) port.SendResult {
+		return testAdmission{
+			valid: func() bool { return valid },
+			send: func(_ context.Context, path string) port.SendResult {
 				sends++
 				data, err := os.ReadFile(path)
 				if err != nil || string(data) != "synthetic PDF data" ||
@@ -161,12 +161,11 @@ func TestBackendMediaClaimIsAtomic(t *testing.T) {
 	start := make(chan struct{})
 	handler := NewBackend(backendTestClient{media: port.PreparedTransferMedia{
 		Filename: "letter.pdf", Size: int64(len(payload)),
-		Check: func(ctx context.Context) error { return ctx.Err() },
-		Open: func(context.Context) (*os.File, error) {
+		MediaFile: testFile(func(context.Context) (*os.File, error) {
 			opens <- struct{}{}
 			<-start
 			return os.Open(path)
-		},
+		}),
 	}}, token, root, false)
 
 	request := func(ctx context.Context, method, path string) *httptest.ResponseRecorder {
@@ -208,3 +207,16 @@ func TestBackendMediaClaimIsAtomic(t *testing.T) {
 		t.Fatalf("GET statuses = %d, %d; winner body %q", first.Code, second.Code, first.Body)
 	}
 }
+
+type testAdmission struct {
+	valid func() bool
+	send  func(context.Context, string) port.SendResult
+}
+
+func (a testAdmission) Valid() bool                                        { return a.valid() }
+func (a testAdmission) Send(ctx context.Context, p string) port.SendResult { return a.send(ctx, p) }
+
+type testFile func(context.Context) (*os.File, error)
+
+func (f testFile) Check(ctx context.Context) error            { return ctx.Err() }
+func (f testFile) Open(ctx context.Context) (*os.File, error) { return f(ctx) }

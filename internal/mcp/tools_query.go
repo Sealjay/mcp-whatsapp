@@ -1,8 +1,8 @@
 package mcp
 
 import (
-	"github.com/sealjay/mcp-whatsapp/internal/mcp/render"
 	"errors"
+	"github.com/sealjay/mcp-whatsapp/internal/mcp/render"
 
 	"context"
 	"fmt"

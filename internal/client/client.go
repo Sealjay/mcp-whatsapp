@@ -81,7 +81,7 @@ type Client struct {
 	transcribeOnce    sync.Once
 	transcribeSlots   chan struct{}
 	mediaOnce         sync.Once
-	mediaPublishMu sync.Mutex
+	mediaPublishMu    sync.Mutex
 	mediaSlots        chan struct{}
 	archive           *mediaArchive
 	keyedMarkChatRead func(context.Context, *whatsmeow.Client, string, int) (int, error)

@@ -68,7 +68,7 @@ func (c *Client) CreateEvent(ctx context.Context, recipient string, event store.
 	if err := c.checkSendRate(ctx, recipientJID); err != nil {
 		return SendResult{Message: err.Error()}
 	}
-	resp, err := c.sendWithSession(ctx, wa, recipientJID, msg)
+	resp, err := c.dispatchMessage(ctx, wa, recipientJID, msg)
 	if err != nil {
 		return SendResult{Message: "WhatsApp send outcome is unknown. Check the chat before trying again."}
 	}

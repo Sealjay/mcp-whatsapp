@@ -18,7 +18,7 @@ func TestDisappearingTimerWorkflow(t *testing.T) {
 	stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
 		return &types.GroupInfo{GroupEphemeral: types.GroupEphemeral{IsEphemeral: true, DisappearingTimer: 7776000}}, nil
 	}
-	result := c.sendPrepared(ctx, c.waClient(), chat, SendMediaOptions{Recipient: chat.String(), Caption: "Hello team"}, false)
+	result := c.sendPrepared(ctx, c.waClient(), chat, SendMediaOptions{Recipient: chat.String(), Caption: "Hello team"})
 	if !result.Success {
 		t.Fatal(result.Message)
 	}
@@ -67,7 +67,7 @@ func TestDisappearingTimerRefusesBeforeUploadOrSend(t *testing.T) {
 			c, sent := newOfflinePairedClient(t, nil)
 			stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) { return tc.info, tc.err }
 			chat := types.NewJID("123456", types.GroupServer)
-			r := c.sendPrepared(context.Background(), c.waClient(), chat, SendMediaOptions{MediaPath: "/does-not-exist"}, false)
+			r := c.sendPrepared(context.Background(), c.waClient(), chat, SendMediaOptions{MediaPath: "/does-not-exist"})
 			if r.Success || !strings.Contains(r.Message, "settings") || len(*sent) != 0 {
 				t.Fatalf("result=%+v sent=%d", r, len(*sent))
 			}

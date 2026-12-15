@@ -44,7 +44,7 @@ func TestStickerLiveHistoryAndOutgoing(t *testing.T) {
 			FileSHA256: digest[:], FileEncSHA256: digest[:], FileLength: uint64(len(payload)),
 		}, nil
 	}
-	result := c.sendPrepared(ctx, c.waClient(), aliceJID, SendMediaOptions{Recipient: aliceJID.String(), MediaPath: path, AsSticker: true}, false)
+	result := c.sendPrepared(ctx, c.waClient(), aliceJID, SendMediaOptions{Recipient: aliceJID.String(), MediaPath: path, AsSticker: true})
 	if !result.Success || result.ID != "SENT-1" || len(*sent) != 1 {
 		t.Fatalf("sticker send: %+v", result)
 	}
