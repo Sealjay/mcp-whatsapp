@@ -87,7 +87,7 @@ type Client struct {
 	transcribeFn    func(ctx context.Context, cfg transcribe.Config, path, language string) (transcribe.Result, error)
 	transcribeOnce  sync.Once
 	transcribeSlots chan struct{}
-	mediaPublishMu  sync.Mutex
+	mediaFiles      mediaPublisher
 	mediaOnce       sync.Once
 	mediaSlots      chan struct{}
 	archive         *mediaArchive
