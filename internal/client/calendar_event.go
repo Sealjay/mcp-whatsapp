@@ -28,7 +28,7 @@ func (c *Client) CreateEvent(ctx context.Context, recipient string, event store.
 	if event.EndTime != nil && (event.EndTime.Unix() <= event.StartTime.Unix() || event.EndTime.Unix() > maxEventUnix) {
 		return SendResult{Message: "event end time must be after its start time"}
 	}
-	if !c.isConnected() {
+	if !c.IsConnected() {
 		return SendResult{Message: "Not connected to WhatsApp"}
 	}
 	recipientJID, err := parseRecipient(recipient)

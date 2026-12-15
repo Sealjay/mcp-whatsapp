@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/sealjay/mcp-whatsapp/internal/client"
 	mcpsrv "github.com/sealjay/mcp-whatsapp/internal/mcp"
+	"github.com/sealjay/mcp-whatsapp/internal/security"
 	"github.com/sealjay/mcp-whatsapp/internal/transfer"
 	"os"
 	"strconv"
@@ -76,7 +77,7 @@ func parseServeConfig(args []string) (serveConfig, error) {
 	}
 
 	cfg.addr = resolveAddr(cfg.addr)
-	if !allowRemote && !isLoopbackAddr(cfg.addr) {
+	if !allowRemote && !security.IsLoopbackBind(cfg.addr) {
 		return cfg, fmt.Errorf("refusing to bind to non-loopback address %q; pass -allow-remote if you mean it", cfg.addr)
 	}
 

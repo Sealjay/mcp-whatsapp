@@ -319,24 +319,9 @@ func (c *Client) fetchMedia(ctx context.Context, d *MediaDownloader, file *os.Fi
 	if err := resetMediaStage(file); err != nil {
 		return err
 	}
-	if c.downloadMedia != nil {
-		data, err := c.downloadMedia(ctx, d)
-		if err != nil {
-			return err
-		}
-		if err := validateMediaPayload(data, d.FileLength, d.FileSHA256); err != nil {
-			return fmt.Errorf("downloaded media failed validation: %w", err)
-		}
-		_, err = file.Write(data)
-		return err
-	}
-	wa := c.waClient()
-	if wa == nil {
-		return errors.New("media downloader is unavailable")
-	}
 	// CBC adds at most one PKCS#7 block and a 10-byte MAC.
 	ctx = context.WithValue(ctx, mediaFetchKey{}, mediaFetch{file: file, limit: int64(d.FileLength) + 26})
-	return wa.DownloadToFile(ctx, d, file)
+	return c.api().DownloadToFile(ctx, d, file)
 }
 
 type mediaFetchKey struct{}

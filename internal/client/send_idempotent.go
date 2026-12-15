@@ -203,10 +203,7 @@ func (c *Client) sessionStillCurrent(ctx context.Context, wa *whatsmeow.Client, 
 }
 
 func (c *Client) connectedForSession(wa *whatsmeow.Client) bool {
-	if c.isConnected != nil {
-		return c.isConnected() && c.waClient() == wa
-	}
-	return wa != nil && wa.IsConnected()
+	return c.waClient() == wa && c.apiFor(wa).IsConnected()
 }
 
 func sendRequestFingerprint(chat types.JID, message string, mentions []string, markChatRead, linkPreview bool) [32]byte {

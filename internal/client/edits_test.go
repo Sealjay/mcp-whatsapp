@@ -298,7 +298,7 @@ func TestReviewHistorySameSecondCaptionRemovalThenRevoke(t *testing.T) {
 func TestHandleMessage_ThirdPartyCannotEditOrRevoke(t *testing.T) {
 	c, s := newEditTestClient(t)
 	lookups := 0
-	c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
+	stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
 		lookups++
 		return &types.GroupInfo{Participants: []types.GroupParticipant{
 			{JID: bobJID}, {JID: carolJID}, {JID: aliceJID, IsAdmin: true},
@@ -336,7 +336,7 @@ func TestHandleMessage_ThirdPartyCannotEditOrRevoke(t *testing.T) {
 func TestHandleMessage_AdminRevoke(t *testing.T) {
 	c, s := newEditTestClient(t)
 	admins := map[types.JID]bool{carolJID: true}
-	c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
+	stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
 		var ps []types.GroupParticipant
 		for _, j := range []types.JID{bobJID, carolJID, aliceJID} {
 			ps = append(ps, types.GroupParticipant{JID: j, IsAdmin: admins[j]})
@@ -365,14 +365,14 @@ func TestHandleMessage_AdminRevoke(t *testing.T) {
 	}
 
 	// A failed admin lookup counts as "not an admin".
-	c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) { return nil, errors.New("offline") }
+	stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) { return nil, errors.New("offline") }
 	liveMsg(c, groupJID, carolJID, false, "a-4", at, revokeOf(participantKey(groupJID, aliceJID, "g-3")))
 	if r := mustCached(t, s, groupJID, "g-3"); r.revoked {
 		t.Errorf("g-3 revoked without a successful admin check: %+v", r)
 	}
 
 	// Our own admin delete from another device needs no lookup.
-	c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
+	stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
 		t.Error("unexpected admin lookup for our own delete")
 		return nil, errors.New("unexpected")
 	}

@@ -213,13 +213,7 @@ func (c *Client) senderUsers(jids ...types.JID) []string {
 // isGroupAdmin reports whether any of ids is currently an admin of group,
 // according to a live group-info lookup. A failed lookup counts as no.
 func (c *Client) isGroupAdmin(ctx context.Context, group types.JID, ids ...types.JID) bool {
-	lookup := c.groupInfo
-	if lookup == nil && c.waClient() != nil {
-		lookup = c.waClient().GetGroupInfo
-	}
-	if lookup == nil {
-		return false
-	}
+	lookup := c.api().GetGroupInfo
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	info, err := lookup(ctx, group)

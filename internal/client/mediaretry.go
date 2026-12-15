@@ -149,13 +149,7 @@ func (c *Client) awaitMediaRetry(ctx context.Context, call *mediaRetryCall, chat
 	if err != nil {
 		return "", err
 	}
-	send := c.sendMediaRetry
-	if send == nil {
-		if c.waClient() == nil {
-			return "", errors.New("media retry is unavailable")
-		}
-		send = c.waClient().SendMediaRetryReceipt
-	}
+	send := c.api().SendMediaRetryReceipt
 	c.log.Infof("Asking the phone to re-upload media for message %s", c.redactor.MsgID(call.messageID))
 	if err := send(ctx, info, call.mediaKey); err != nil {
 		return "", fmt.Errorf("send media retry receipt: %w", err)
@@ -225,17 +219,10 @@ func (c *Client) mediaRetrySender(ctx context.Context, chat, sender types.JID) t
 	if sender.Server != types.DefaultUserServer {
 		return sender
 	}
-	lids := c.mediaRetryLIDs
-	groupInfo := c.mediaRetryGroupInfo
-	if c.waClient() != nil && c.waClient().Store != nil {
-		if lids == nil {
-			lids = c.waClient().Store.LIDs
-		}
-		if groupInfo == nil {
-			groupInfo = c.waClient().GetGroupInfo
-		}
-	}
-	if lids == nil || groupInfo == nil {
+	api := c.api()
+	lids := api.lids()
+	groupInfo := api.GetGroupInfo
+	if lids == nil {
 		return sender
 	}
 	group, err := groupInfo(ctx, chat)
@@ -243,10 +230,10 @@ func (c *Client) mediaRetrySender(ctx context.Context, chat, sender types.JID) t
 		c.log.Debugf("Media retry: group info for %s unavailable, naming the cached sender: %s", c.redactor.JID(chat.String()), c.redactor.Err(err))
 		return sender
 	}
-	if group.AddressingMode != types.AddressingModeLID {
+	if group == nil || group.AddressingMode != types.AddressingModeLID {
 		return sender
 	}
-	lid, err := lids.GetLIDForPN(ctx, sender)
+	lid, err := alternateJID(ctx, lids, sender)
 	if err != nil || lid.IsEmpty() {
 		c.log.Debugf("Media retry: no LID known for sender %s in a LID group", c.redactor.JID(sender.String()))
 		return sender

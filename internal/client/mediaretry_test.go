@@ -93,7 +93,7 @@ func newRetryFixtureWithHashes(t *testing.T, msgID string, payload, mediaKey, fi
 	}
 	f.c = newClientWithStore(t, s)
 	f.c.mediaRetryTimeout = 5 * time.Second
-	f.c.downloadMedia = func(_ context.Context, m whatsmeow.DownloadableMessage) ([]byte, error) {
+	stub(f.c).downloadMedia = func(_ context.Context, m whatsmeow.DownloadableMessage) ([]byte, error) {
 		f.mu.Lock()
 		f.cdnPaths = append(f.cdnPaths, m.GetDirectPath())
 		cdnErr := f.cdnErr
@@ -103,7 +103,7 @@ func newRetryFixtureWithHashes(t *testing.T, msgID string, payload, mediaKey, fi
 		}
 		return payload, nil
 	}
-	f.c.sendMediaRetry = func(_ context.Context, info *types.MessageInfo, mediaKey []byte) error {
+	stub(f.c).sendMediaRetry = func(_ context.Context, info *types.MessageInfo, mediaKey []byte) error {
 		f.mu.Lock()
 		f.receipts = append(f.receipts, info)
 		f.keys = append(f.keys, mediaKey)
@@ -249,7 +249,7 @@ func TestDownload_MediaRetryDoesNotPersistUnverifiedPath(t *testing.T) {
 	f.answer = func(info *types.MessageInfo) *events.MediaRetry {
 		return successAnswer(t, string(info.ID), retryNewPath)
 	}
-	f.c.downloadMedia = func(_ context.Context, media whatsmeow.DownloadableMessage) ([]byte, error) {
+	stub(f.c).downloadMedia = func(_ context.Context, media whatsmeow.DownloadableMessage) ([]byte, error) {
 		if media.GetDirectPath() == retryOldPath {
 			return nil, whatsmeow.ErrMediaDownloadFailedWith403
 		}
@@ -292,7 +292,7 @@ func TestDownload_MediaRetryRejectsMismatchedMediaKey(t *testing.T) {
 	f.answer = func(info *types.MessageInfo) *events.MediaRetry {
 		return successAnswer(t, string(info.ID), retryNewPath)
 	}
-	f.c.downloadMedia = func(_ context.Context, media whatsmeow.DownloadableMessage) ([]byte, error) {
+	stub(f.c).downloadMedia = func(_ context.Context, media whatsmeow.DownloadableMessage) ([]byte, error) {
 		f.mu.Lock()
 		f.cdnPaths = append(f.cdnPaths, media.GetDirectPath())
 		f.mu.Unlock()
@@ -650,7 +650,7 @@ func TestDownload_MediaRetryErrorLogRedactsJIDs(t *testing.T) {
 	f := newRetryFixture(t, "M-RETRY-LOG")
 	var log bytes.Buffer
 	f.c.log = &stderrLogger{out: &log, mod: "Client", min: logLevelToInt["WARN"]}
-	f.c.sendMediaRetry = func(context.Context, *types.MessageInfo, []byte) error {
+	stub(f.c).sendMediaRetry = func(context.Context, *types.MessageInfo, []byte) error {
 		return fmt.Errorf("receipt from %s@s.whatsapp.net in %s failed", retrySender, retryGroupJID)
 	}
 	got := f.c.DownloadWithMediaRetry(context.Background(), f.msgID, retryGroupJID, "")
@@ -693,10 +693,10 @@ func (f *fakeLIDStore) GetManyLIDsForPNs(context.Context, []types.JID) (map[type
 func TestDownload_MediaRetryNamesLIDSenderInLIDGroup(t *testing.T) {
 	f := newRetryFixture(t, "GROUP-LID-MSG")
 	senderLID := types.NewJID("123456789012345", types.HiddenUserServer)
-	f.c.mediaRetryLIDs = &fakeLIDStore{byPN: map[types.JID]types.JID{
+	stub(f.c).mediaRetryLIDs = &fakeLIDStore{byPN: map[types.JID]types.JID{
 		types.NewJID(retrySender, types.DefaultUserServer): senderLID,
 	}}
-	f.c.mediaRetryGroupInfo = func(_ context.Context, jid types.JID) (*types.GroupInfo, error) {
+	stub(f.c).groupInfo = func(_ context.Context, jid types.JID) (*types.GroupInfo, error) {
 		return &types.GroupInfo{JID: jid, AddressingMode: types.AddressingModeLID}, nil
 	}
 	f.answer = func(info *types.MessageInfo) *events.MediaRetry {
@@ -740,8 +740,8 @@ func TestMediaRetrySender(t *testing.T) {
 				lids.byPN[pn] = lid
 			}
 			c := newClientWithStore(t, nil)
-			c.mediaRetryLIDs = lids
-			c.mediaRetryGroupInfo = func(_ context.Context, jid types.JID) (*types.GroupInfo, error) {
+			stub(c).mediaRetryLIDs = lids
+			stub(c).groupInfo = func(_ context.Context, jid types.JID) (*types.GroupInfo, error) {
 				if jid != group {
 					t.Fatalf("group info for %s, want %s", jid, group)
 				}

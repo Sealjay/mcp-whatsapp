@@ -218,7 +218,7 @@ func (c *Client) runMediaArchive(ctx context.Context, used int64) {
 		}
 
 		space := min(a.cfg.fileLimit, a.cfg.budget-used)
-		if space > 0 && (c.downloadMedia != nil || c.waClient().IsLoggedIn()) {
+		if space > 0 && c.api().IsLoggedIn() {
 			delta, found, err := c.archiveOne(ctx, now, space)
 			used += delta
 			if err != nil && ctx.Err() == nil {
