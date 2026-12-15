@@ -503,3 +503,12 @@ func TestBuildGroupInviteMessage_NoExpiration(t *testing.T) {
 		t.Errorf("InviteExpiration = %d, want unset when WhatsApp sent none", inv.GetInviteExpiration())
 	}
 }
+
+func TestCreateGroupRestrictsHistorySharing(t *testing.T) {
+	peer := types.NewJID("447700000001", types.DefaultUserServer)
+	req := groupCreationRequest("Family", []types.JID{peer})
+	if req.Name != "Family" || len(req.Participants) != 1 || req.Participants[0] != peer || req.MemberShareGroupHistoryMode != "admin_share" {
+		t.Fatalf("new group request: %+v", req)
+	}
+	t.Logf("%s: %s", req.Name, req.MemberShareGroupHistoryMode)
+}

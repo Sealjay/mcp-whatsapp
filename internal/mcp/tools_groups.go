@@ -32,7 +32,7 @@ type createGroupArgs struct {
 
 func (s *Server) registerCreateGroup() {
 	tool := mcp.NewTool("create_group",
-		mcp.WithDescription("Create a new WhatsApp group with the given name and initial participants; the paired user becomes admin and listed participants receive a `you were added` system message in the new chat. Reversible by calling leave_group (irreversible itself) or update_group_participants with `remove`. Returns a JSON object `{jid, info}` where `jid` is the new group's JID and `info` is the freshly-fetched group metadata."),
+		mcp.WithDescription("Create a WhatsApp group with the paired user as admin and history sharing restricted to admins; use update_group_participants for an existing group. WhatsApp notifies added members; leaving or removing members cannot undo the creation or notifications. Returns JSON `{jid, info}` with the new group JID and metadata."),
 		mcp.WithString("name", mcp.Required(), mcp.Description("group display name (subject)")),
 		mcp.WithArray("participants", mcp.Required(), mcp.Items(map[string]any{"type": "string"}), mcp.Description("initial members as bare phone digits or individual JIDs ("+jidDesc+")")),
 		mcp.WithReadOnlyHintAnnotation(false),

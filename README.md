@@ -32,7 +32,7 @@ There are 43 tools advertised by default. That count includes `transcribe_audio`
 
 ### Prerequisites
 
-- Go 1.26+ to build from source.
+- Go 1.26+ to build from source. Use a patched toolchain (at least 1.26.12 or 1.27.5 on those release lines) for the [IDNA fix](https://pkg.go.dev/vuln/GO-2026-7051).
 - A C toolchain with CGO enabled for every source build (the SQLite driver needs it).
 - Make and Bash to use `make build`. On Windows, or without Make, build directly with Go: see [docs/windows.md](docs/windows.md).
 - An MCP client that can reach an HTTP MCP endpoint, directly or through a bridge (Claude Code, Cursor, Claude Desktop and others).
@@ -217,7 +217,7 @@ Enable with `serve -enable-labels` or `WHATSAPP_MCP_LABELS=1`. Label tools are n
 
 | Tool | Purpose |
 |---|---|
-| `create_group` | Create a group with a name and initial participants |
+| `create_group` | Create a group with a name and initial participants; only admins may share group history |
 | `leave_group` | Leave a group |
 | `list_groups` | List all groups the user is a member of |
 | `get_group_info` | Full group metadata (participants, settings, invite config) |
@@ -266,7 +266,7 @@ Intentionally not exposed yet:
 
 - **LID resolution:** `@lid` JIDs are normalised to real phone numbers through whatsmeow's LID map, so contact matching works on numbers.
 - **Sent-message persistence:** outgoing messages are stored locally after they are sent, so the cached conversation includes your side.
-- **Disappearing-message timers:** a message sent to a group inherits the group's ephemeral timer. Individual-chat timers are not exposed by whatsmeow. The timer applies to the outgoing WhatsApp message; it does not make this cache purge anything.
+- **Disappearing-message timers:** group text, replies, media, polls and contact cards inherit the group's timer. If the group settings cannot be verified, the send is refused before any media upload. Individual-chat timers are not exposed by whatsmeow. The timer applies to the outgoing WhatsApp message; it does not make this cache purge anything.
 
 ## Serve flags and environment
 

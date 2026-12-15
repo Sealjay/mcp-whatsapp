@@ -312,15 +312,20 @@ func (c *Client) SendReply(ctx context.Context, chatJID, targetMessageID, target
 		ctxInfo.Participant = proto.String(participant)
 	}
 
+	wa := c.waClient()
+	timer, err := c.disappearingTimer(ctx, wa, chat)
+	if err != nil {
+		return err
+	}
 	msg := &waProto.Message{
 		ExtendedTextMessage: &waProto.ExtendedTextMessage{
 			Text:        proto.String(body),
 			ContextInfo: ctxInfo,
 		},
-		MessageContextInfo: c.ephemeralContextInfo(ctx, chat),
 	}
+	applyDisappearingTimer(msg, timer)
 
-	resp, err := c.sendMessage(ctx, chat, msg)
+	resp, err := c.sendMessageWithSession(ctx, wa, chat, msg)
 	if err != nil {
 		return fmt.Errorf("send reply: %w", err)
 	}
