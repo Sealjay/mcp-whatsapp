@@ -70,7 +70,14 @@ func (c *Client) send(ctx context.Context, recipient, message, mediaPath string,
 // sendPrepared is shared by direct sends and single-use transfer admissions.
 // Both paths charge the limiter before reaching here.
 func (c *Client) sendPrepared(ctx context.Context, wa *whatsmeow.Client, recipient types.JID, opts SendMediaOptions, transfer bool) SendResult {
-	msg := &waProto.Message{MessageContextInfo: c.ephemeralContextInfoWith(ctx, wa, recipient)}
+	timer, err := c.disappearingTimer(ctx, wa, recipient)
+	if err != nil {
+		return SendResult{Message: err.Error()}
+	}
+	if transfer && (!c.validTransferSession(wa) || ctx.Err() != nil) {
+		return SendResult{Message: "WhatsApp session or upload no longer available"}
+	}
+	msg := &waProto.Message{}
 	if opts.MediaPath != "" {
 		if err := c.attachMedia(ctx, wa, msg, opts.MediaPath, opts.Caption, opts.ViewOnce); err != nil {
 			if transfer {
@@ -81,11 +88,12 @@ func (c *Client) sendPrepared(ctx context.Context, wa *whatsmeow.Client, recipie
 	} else {
 		msg.Conversation = proto.String(opts.Caption)
 	}
+	applyDisappearingTimer(msg, timer)
 
 	if transfer && (!c.validTransferSession(wa) || ctx.Err() != nil) {
 		return SendResult{Message: "WhatsApp session or upload no longer available"}
 	}
-	resp, err := wa.SendMessage(ctx, recipient, msg)
+	resp, err := c.sendWithSession(ctx, wa, recipient, msg)
 	if err != nil {
 		if transfer {
 			return SendResult{Message: "WhatsApp send outcome is unknown. Check the chat before trying again."}
@@ -129,31 +137,71 @@ func (c *Client) checkSendRate(ctx context.Context, recipientJID types.JID) erro
 // themselves before uploading media or building the invite, and the
 // history-sync request to our own phone is not a chat message.
 func (c *Client) sendMessage(ctx context.Context, to types.JID, msg *waProto.Message) (whatsmeow.SendResponse, error) {
+	return c.sendMessageWithSession(ctx, c.waClient(), to, msg)
+}
+
+func (c *Client) sendMessageWithSession(ctx context.Context, wa *whatsmeow.Client, to types.JID, msg *waProto.Message) (whatsmeow.SendResponse, error) {
 	if err := c.checkSendRate(ctx, to); err != nil {
 		return whatsmeow.SendResponse{}, err
 	}
-	return c.waSend(ctx, to, msg)
+	return c.sendWithSession(ctx, wa, to, msg)
 }
 
-// ephemeralContextInfo returns the MessageContextInfo carrying the group's
-// disappearing-message timer for chat, or nil if chat isn't a group,
-// GetGroupInfo fails, or no timer is set. Shared by send and SendReply.
-func (c *Client) ephemeralContextInfo(ctx context.Context, chat types.JID) *waProto.MessageContextInfo {
-	return c.ephemeralContextInfoWith(ctx, c.waClient(), chat)
+func (c *Client) sendWithSession(ctx context.Context, wa *whatsmeow.Client, to types.JID, msg *waProto.Message) (whatsmeow.SendResponse, error) {
+	if c.waSend != nil {
+		return c.waSend(ctx, to, msg)
+	}
+	return wa.SendMessage(ctx, to, msg)
 }
 
-func (c *Client) ephemeralContextInfoWith(ctx context.Context, wa *whatsmeow.Client, chat types.JID) *waProto.MessageContextInfo {
-	if chat.Server != "g.us" {
-		return nil
+func (c *Client) disappearingTimer(ctx context.Context, wa *whatsmeow.Client, chat types.JID) (uint32, error) {
+	if chat.Server != types.GroupServer {
+		return 0, nil
 	}
-	gi, err := wa.GetGroupInfo(ctx, chat)
-	if err != nil || gi.DisappearingTimer == 0 {
-		return nil
+	lookup := c.groupInfo
+	if lookup == nil {
+		lookup = wa.GetGroupInfo
 	}
-	c.log.Infof("Auto-detected group disappearing timer: %d seconds", gi.DisappearingTimer)
-	return &waProto.MessageContextInfo{
-		MessageAddOnDurationInSecs: proto.Uint32(gi.DisappearingTimer),
+	gi, err := lookup(ctx, chat)
+	if err != nil || gi == nil || (gi.IsEphemeral && gi.DisappearingTimer == 0) || (!gi.IsEphemeral && gi.DisappearingTimer != 0) {
+		return 0, fmt.Errorf("unable to verify group disappearing-message settings; message not sent")
 	}
+	return gi.DisappearingTimer, nil
+}
+
+func applyDisappearingTimer(msg *waProto.Message, seconds uint32) {
+	if msg == nil || seconds == 0 {
+		return
+	}
+	if msg.Conversation != nil {
+		msg.ExtendedTextMessage = &waProto.ExtendedTextMessage{Text: msg.Conversation}
+		msg.Conversation = nil
+	}
+	var ci **waProto.ContextInfo
+	switch {
+	case msg.ExtendedTextMessage != nil:
+		ci = &msg.ExtendedTextMessage.ContextInfo
+	case msg.ImageMessage != nil:
+		ci = &msg.ImageMessage.ContextInfo
+	case msg.VideoMessage != nil:
+		ci = &msg.VideoMessage.ContextInfo
+	case msg.AudioMessage != nil:
+		ci = &msg.AudioMessage.ContextInfo
+	case msg.DocumentMessage != nil:
+		ci = &msg.DocumentMessage.ContextInfo
+	case msg.ContactMessage != nil:
+		ci = &msg.ContactMessage.ContextInfo
+	case msg.PollCreationMessage != nil:
+		ci = &msg.PollCreationMessage.ContextInfo
+	case msg.PollCreationMessageV3 != nil:
+		ci = &msg.PollCreationMessageV3.ContextInfo
+	default:
+		return
+	}
+	if *ci == nil {
+		*ci = &waProto.ContextInfo{}
+	}
+	(*ci).Expiration = proto.Uint32(seconds)
 }
 
 // IsKnownContact classifies a send target for the rate limiter. Groups we can
