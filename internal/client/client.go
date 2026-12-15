@@ -213,9 +213,8 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 
 	wa := newWAClient(device, logger, redactor, cfg.LabelsEnabled)
 
-	// downloadMedia, sendMediaRetry and groupInfo stay nil so their callers
-	// fall back to waClient(), and isConnected and waSend resolve it on each
-	// call: none of them may capture wa, which RebindAfterPairing replaces.
+	// Test seams stay nil so callers use the current session. Pairing can
+	// replace wa; individual sends capture the session they use.
 	c := &Client{
 		wa:               wa,
 		deviceContainer:  container,
@@ -230,9 +229,6 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	}
 	c.configurePairOwner(ctx)
 	c.isConnected = func() bool { return c.waClient().IsConnected() }
-	c.waSend = func(ctx context.Context, to types.JID, msg *waProto.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
-		return c.waClient().SendMessage(ctx, to, msg, extra...)
-	}
 	c.fetchAppState = func(ctx context.Context, name appstate.WAPatchName, fullSync, onlyIfNotSynced bool) error {
 		return c.waClient().FetchAppState(ctx, name, fullSync, onlyIfNotSynced)
 	}

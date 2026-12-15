@@ -264,7 +264,7 @@ Intentionally not exposed yet:
 
 - **LID resolution:** `@lid` JIDs are normalised to real phone numbers through whatsmeow's LID map, so contact matching works on numbers.
 - **Sent-message persistence:** outgoing messages are stored locally after they are sent, so the cached conversation includes your side.
-- **Disappearing-message timers:** a message sent to a group inherits the group's ephemeral timer. Individual-chat timers are not exposed by whatsmeow. The timer applies to the outgoing WhatsApp message; it does not make this cache purge anything.
+- **Disappearing-message timers:** group text, replies, media, polls and contact cards inherit the group's timer. If the group settings cannot be verified, the send is refused before any media upload. Individual-chat timers are not exposed by whatsmeow. The timer applies to the outgoing WhatsApp message; it does not make this cache purge anything.
 
 ## Serve flags and environment
 

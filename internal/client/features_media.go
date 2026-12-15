@@ -34,9 +34,15 @@ func (c *Client) SendPoll(ctx context.Context, recipient, question string, optio
 
 	// BuildPollCreation generates the 32-byte MessageSecret and wires it onto
 	// MessageContextInfo so that votes on the poll can be decrypted later.
-	msg := c.waClient().BuildPollCreation(question, options, selectableCount)
+	wa := c.waClient()
+	timer, err := c.disappearingTimer(ctx, wa, recipientJID)
+	if err != nil {
+		return SendResult{Message: err.Error()}
+	}
+	msg := wa.BuildPollCreation(question, options, selectableCount)
+	applyDisappearingTimer(msg, timer)
 
-	resp, err := c.sendMessage(ctx, recipientJID, msg)
+	resp, err := c.sendMessageWithSession(ctx, wa, recipientJID, msg)
 	if err != nil {
 		return SendResult{Success: false, Message: fmt.Sprintf("Error sending poll: %v", err)}
 	}
@@ -269,14 +275,20 @@ func (c *Client) SendContactCard(ctx context.Context, recipient, name, phone, vc
 		displayName = phone
 	}
 
+	wa := c.waClient()
+	timer, err := c.disappearingTimer(ctx, wa, recipientJID)
+	if err != nil {
+		return SendResult{Message: err.Error()}
+	}
 	msg := &waE2E.Message{
 		ContactMessage: &waE2E.ContactMessage{
 			DisplayName: proto.String(displayName),
 			Vcard:       proto.String(vcard),
 		},
 	}
+	applyDisappearingTimer(msg, timer)
 
-	resp, err := c.sendMessage(ctx, recipientJID, msg)
+	resp, err := c.sendMessageWithSession(ctx, wa, recipientJID, msg)
 	if err != nil {
 		return SendResult{Success: false, Message: fmt.Sprintf("Error sending contact card: %v", err)}
 	}
