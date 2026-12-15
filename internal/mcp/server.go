@@ -117,6 +117,9 @@ func (s *Server) MCP() *server.MCPServer { return s.mcp }
 func (s *Server) AttachHTTP(mux *http.ServeMux) {
 	// Stateless: nothing here is session-scoped (the pairing cache is process-wide
 	// device state), so legacy clients get no Mcp-Session-Id either.
-	httpHandler := server.NewStreamableHTTPServer(s.mcp, server.WithStateLess(true))
-	mux.Handle("/mcp", httpHandler)
+	mux.Handle("/mcp", s.HTTPHandler())
+}
+
+func (s *Server) HTTPHandler() http.Handler {
+	return server.NewStreamableHTTPServer(s.mcp, server.WithStateLess(true))
 }

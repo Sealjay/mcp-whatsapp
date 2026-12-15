@@ -109,7 +109,7 @@ func waitFor(t *testing.T, pred func() bool, msg string) {
 // newTestServer constructs a Server wired to a fake driver, binding to an
 // OS-assigned loopback port so tests can run in parallel without port
 // collisions.
-func newTestServer(t *testing.T, drv pairDriver) *Server {
+func newTestServer(t *testing.T, drv Driver) *Server {
 	t.Helper()
 	s, err := New(Config{
 		Addr:   "127.0.0.1:0",
@@ -340,7 +340,10 @@ func TestMCPDeadlineMiddleware(t *testing.T) {
 	} {
 		rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
 		start := time.Now()
-		mcpDeadlineMiddleware(next).ServeHTTP(rec, httptest.NewRequest(test.method, test.path, nil))
+		mux := http.NewServeMux()
+		mountMCP(mux, next)
+		mux.Handle("/pair/reset", next)
+		mux.ServeHTTP(rec, httptest.NewRequest(test.method, test.path, nil))
 		if rec.Code != http.StatusNoContent {
 			t.Fatalf("%s %s status = %d", test.method, test.path, rec.Code)
 		}
@@ -385,4 +388,11 @@ func TestAllowlistDisablesPairing(t *testing.T) {
 	if paired.starts.Load() != 0 {
 		t.Fatal("pairing restarted")
 	}
+}
+
+func (f *fakePairDriver) IsConnected() bool    { return false }
+func (f *fakePairDriver) MCPUnavailable() bool { return false }
+func (f *fakePairDriver) PairingError() error  { return nil }
+func (f *fakePairDriver) PairPhone(context.Context, string) (string, error) {
+	return "", errors.New("phone pairing not supported")
 }
