@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
-
-	_ "github.com/mattn/go-sqlite3"
 )
 
 //go:embed testdata/seed.sql
@@ -17,9 +15,8 @@ var testFixtures embed.FS
 var uniqueDBCounter atomic.Uint64
 
 // openTestStore opens an in-memory store, applies the schema and seeds fixtures.
-// The returned Store is registered for cleanup via t.Cleanup. The whatsmeowDB
-// handle points at the same in-memory DB (the seeded whatsmeow_lid_map table
-// lives there).
+// Keep the identity database separate, just as in production. A visibility
+// check can read it while the message connection is executing a statement.
 func openTestStore(t *testing.T) *Store {
 	t.Helper()
 
@@ -29,10 +26,8 @@ func openTestStore(t *testing.T) *Store {
 	id := uniqueDBCounter.Add(1)
 	dsn := fmt.Sprintf("file:store_test_%d?mode=memory&cache=shared&_foreign_keys=on", id)
 
-	db, err := sql.Open("sqlite3", dsn)
-	if err != nil {
-		t.Fatalf("open in-memory db: %v", err)
-	}
+	s := &Store{dir: t.TempDir()}
+	db := s.openMessages(dsn)
 	// A single connection to avoid per-connection isolation weirdness with
 	// shared-cache in-memory databases.
 	db.SetMaxOpenConns(1)
@@ -51,20 +46,19 @@ func openTestStore(t *testing.T) *Store {
 		t.Fatalf("apply seed: %v", err)
 	}
 
-	// A second handle to the same shared-cache DB, playing the role of
-	// whatsmeowDB. LID lookups hit the same underlying tables.
-	waDB, err := sql.Open("sqlite3", dsn)
+	waDB, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
 		db.Close()
 		t.Fatalf("open whatsmeow db handle: %v", err)
 	}
 	waDB.SetMaxOpenConns(1)
-
-	s := &Store{
-		db:          db,
-		whatsmeowDB: waDB,
-		dir:         t.TempDir(),
+	if _, err := waDB.Exec(string(seed)); err != nil {
+		db.Close()
+		waDB.Close()
+		t.Fatal(err)
 	}
+
+	s.db, s.whatsmeowDB = db, waDB
 	t.Cleanup(func() {
 		_ = s.Close()
 	})

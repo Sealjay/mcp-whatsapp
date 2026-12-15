@@ -340,6 +340,72 @@ func TestMarkDeletedForMe_HidesDuplicateAliasRows(t *testing.T) {
 	}
 }
 
+func TestMarkDeletedForMe_DoesNotHideVerifiedDifferentChatWithSameID(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	if _, err := s.whatsmeowDB.Exec(`INSERT INTO whatsmeow_lid_map (lid, pn) VALUES ('22334455', '447700000001')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StoreChat(bobLID, "Bob", deleteTS); err != nil {
+		t.Fatal(err)
+	}
+	storeText(t, s, bobLID, "shared", "447700000002", "Bob's copy", deleteTS)
+	storeText(t, s, deleteAliceChat, "shared", "447700000001", "Alice's copy", deleteTS)
+	if err := s.StoreMessage(ctx, Message{
+		ID: "alice-reply", ChatJID: deleteAliceChat, Sender: "447700000001", Content: "Alice's reply",
+		Timestamp: deleteTS.Add(time.Minute), QuotedMessageID: "shared", QuotedChatJID: deleteAliceChat,
+		QuotedSenderJID: deleteAliceChat, QuotedText: "Alice's quoted copy",
+	}, nil, nil, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MarkDeletedForMe(ctx, bobLID, "shared", deleteTS); err != nil {
+		t.Fatal(err)
+	}
+	if !isHidden(t, s, bobLID, "shared") {
+		t.Fatal("the deleted Bob message is visible")
+	}
+	if isHidden(t, s, deleteAliceChat, "shared") {
+		t.Fatal("Bob's deletion hid Alice's same-ID message despite their verified distinct mappings")
+	}
+	msgs, err := s.ListMessages(ctx, ListMessagesParams{ChatJID: deleteAliceChat, Query: "Alice's copy"})
+	if err != nil || len(msgs) != 1 || msgs[0].ID != "shared" {
+		t.Fatalf("ListMessages = %+v, %v; want Alice's same-ID message", msgs, err)
+	}
+	contextResult, err := s.GetMessageContext(ctx, "shared", 0, 0)
+	if err != nil || contextResult.Message.ChatJID != deleteAliceChat {
+		t.Fatalf("GetMessageContext(shared) = %+v, %v; want Alice's message", contextResult, err)
+	}
+	replyContext, err := s.GetMessageContext(ctx, "alice-reply", 0, 0)
+	if err != nil || replyContext.Message.QuotedText != "Alice's quoted copy" || replyContext.QuotedMessage == nil || replyContext.QuotedMessage.Content != "Alice's copy" {
+		t.Fatalf("GetMessageContext(alice-reply) = %+v, %v; want Alice's quote and original", replyContext, err)
+	}
+}
+
+func TestMarkDeletedForMe_FailsClosedWhenMappingReadFails(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	if _, err := s.whatsmeowDB.Exec(`INSERT INTO whatsmeow_lid_map (lid, pn) VALUES ('22334455', '447700000001')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StoreChat(bobLID, "Bob", deleteTS); err != nil {
+		t.Fatal(err)
+	}
+	storeText(t, s, bobLID, "mapping-error", "447700000002", "Bob's copy", deleteTS)
+	storeText(t, s, deleteAliceChat, "mapping-error", "447700000001", "Alice's copy", deleteTS)
+	if _, err := s.MarkDeletedForMe(ctx, bobLID, "mapping-error", deleteTS); err != nil {
+		t.Fatal(err)
+	}
+	if isHidden(t, s, deleteAliceChat, "mapping-error") {
+		t.Fatal("a verified different direct chat was hidden before the mapping failure")
+	}
+	if err := s.whatsmeowDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !isHidden(t, s, deleteAliceChat, "mapping-error") {
+		t.Fatal("a mapping read failure did not keep the ambiguous cross-form candidate hidden")
+	}
+}
+
 func TestMigrateSchema_AddsDeletedForMe(t *testing.T) {
 	dir := t.TempDir()
 
@@ -482,12 +548,12 @@ func TestStoreMessage_PreArrivalMarkerNeverVisibleToReaders(t *testing.T) {
 func TestMarkDeletedForMe_FailsClosedBeforeAliasIsKnown(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
-	const unknownLID = "11223344@lid"
+	const unknownLID = "77665544@lid"
 	const id = "alias-not-yet-known"
 	if err := s.StoreChat(unknownLID, "Direct", deleteTS); err != nil {
 		t.Fatal(err)
 	}
-	storeText(t, s, unknownLID, id, "11223344", "late alias", deleteTS)
+	storeText(t, s, unknownLID, id, "77665544", "late alias", deleteTS)
 	if _, err := s.MarkDeletedForMe(ctx, deleteAliceChat, id, deleteTS); err != nil {
 		t.Fatal(err)
 	}
@@ -501,5 +567,35 @@ func TestMarkDeletedForMe_FailsClosedBeforeAliasIsKnown(t *testing.T) {
 	msgs, err := s.ListMessages(ctx, ListMessagesParams{Query: "late alias"})
 	if err != nil || len(msgs) != 0 {
 		t.Fatalf("query exposed pending deletion: %v, %v", msgs, err)
+	}
+	if _, err := s.whatsmeowDB.Exec(`INSERT INTO whatsmeow_lid_map (lid, pn) VALUES ('77665544', '447700000009')`); err != nil {
+		t.Fatal(err)
+	}
+	if !isHidden(t, s, unknownLID, id) {
+		t.Fatal("a mapping that arrived after the unpaired deletion made its candidate visible")
+	}
+}
+
+func TestReplayDeletionAfterMapRecovery(t *testing.T) {
+	s := openTestStore(t)
+	ctx := t.Context()
+	if _, err := s.whatsmeowDB.Exec(`DELETE FROM whatsmeow_lid_map`); err != nil {
+		t.Fatal(err)
+	}
+	storeText(t, s, deleteAliceChat, "shared", "447700000001", "unrelated", deleteTS)
+	if _, err := s.MarkDeletedForMe(ctx, bobLID, "shared", deleteTS); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.whatsmeowDB.Exec(`INSERT INTO whatsmeow_lid_map (lid,pn) VALUES ('22334455','447700000001'),(?, '447700000002')`, jidUser(bobLID)); err != nil {
+		t.Fatal(err)
+	}
+	if !isHidden(t, s, deleteAliceChat, "shared") {
+		t.Fatal("a late mapping alone cannot prove a past deletion")
+	}
+	if _, err := s.MarkDeletedForMe(ctx, bobLID, "shared", deleteTS.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if isHidden(t, s, deleteAliceChat, "shared") {
+		t.Fatal("replayed deletion hid another chat")
 	}
 }
