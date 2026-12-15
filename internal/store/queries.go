@@ -143,7 +143,7 @@ func (s *Store) ListMessagesPage(ctx context.Context, params ListMessagesParams)
 	if err := rows.Err(); err != nil {
 		return nil, "", err
 	}
-
+	rows.Close()
 	// One row beyond the limit was fetched: it means another page exists. The
 	// cursor points at the last message actually returned, so the next call
 	// resumes exactly after it even if rows were inserted meanwhile.
@@ -153,6 +153,11 @@ func (s *Store) ListMessagesPage(ctx context.Context, params ListMessagesParams)
 		next = encodeCursor(result[len(result)-1])
 	}
 
+	for i := range result {
+		if err := s.enrichMessageReactions(ctx, &result[i], params.ChatJIDs); err != nil {
+			return nil, "", err
+		}
+	}
 	if !params.IncludeContext || len(result) == 0 {
 		return result, next, nil
 	}
@@ -169,7 +174,7 @@ func (s *Store) ListMessagesPage(ctx context.Context, params ListMessagesParams)
 	// Expand context: before messages (DESC), the match, after messages (ASC).
 	var expanded []Message
 	for _, m := range result {
-		c, err := s.messageContext(ctx, m, before, after)
+		c, err := s.messageContext(ctx, m, before, after, params.ChatJIDs)
 		if err != nil {
 			return nil, "", err
 		}
@@ -272,11 +277,61 @@ func (s *Store) ListChatsIn(ctx context.Context, jids []string, query string, li
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	rows.Close()
+	for i := range result {
+		if err := s.fillChatState(ctx, &result[i], includeLastMessage, jids); err != nil {
+			return nil, err
+		}
+	}
 	return result, nil
+}
+
+func (s *Store) permittedForms(ctx context.Context, chat string, allowed []string) []string {
+	forms := s.knownForms(ctx, chat)
+	if allowed != nil {
+		forms = slices.DeleteFunc(forms, func(jid string) bool { return !slices.Contains(allowed, jid) })
+	}
+	return forms
+}
+
+// fillChatState uses the same permitted addresses for the preview and the
+// latest incoming message. A reply can arrive under a different address.
+func (s *Store) fillChatState(ctx context.Context, c *Chat, preview bool, allowed []string) error {
+	forms := s.permittedForms(ctx, c.JID, allowed)
+	clause, args := chatJIDsInClause("chat_jid", forms)
+	latest := clause + ` AND ` + visibleMessage + ` ORDER BY timestamp DESC, id DESC, chat_jid DESC LIMIT 1`
+	// The paginated projection already includes the exact-address preview.
+	if preview && len(forms) > 1 {
+		row := s.db.QueryRowContext(ctx, `SELECT chat_jid, NULL, NULL, content, sender, is_from_me, edited_at IS NOT NULL, revoked_at FROM messages WHERE `+latest, args...)
+		last, err := scanChatRow(row)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		c.LastMessage, c.LastSender, c.LastIsFromMe = last.LastMessage, last.LastSender, last.LastIsFromMe
+	}
+	var id string
+	var revoked bool
+	err := s.db.QueryRowContext(ctx, `SELECT id, revoked_at IS NOT NULL FROM messages WHERE is_from_me=0 AND `+latest, args...).Scan(&id, &revoked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil || revoked {
+		return err
+	}
+	_, c.LastIncomingReactedByMe, err = s.reactionSummary(ctx, forms, id)
+	return err
 }
 
 // GetChat returns a single chat by JID. Returns (nil, nil) when not found.
 func (s *Store) GetChat(ctx context.Context, jid string, includeLastMessage bool) (*Chat, error) {
+	return s.GetChatIn(ctx, nil, jid, includeLastMessage)
+}
+
+// GetChatIn restricts the chat and its preview to the permitted JIDs, as in ListChatsIn.
+func (s *Store) GetChatIn(ctx context.Context, allowed []string, jid string, includeLastMessage bool) (*Chat, error) {
+	if allowed != nil && !slices.Contains(allowed, jid) {
+		return nil, nil
+	}
 	var b strings.Builder
 	b.WriteString(chatSelectSQL("c", includeLastMessage))
 	b.WriteString(" WHERE c.jid = ?")
@@ -290,6 +345,9 @@ func (s *Store) GetChat(ctx context.Context, jid string, includeLastMessage bool
 		return nil, fmt.Errorf("get chat: %w", err)
 	}
 	c.PhoneNumber = s.ResolveJIDToPhone(c.JID)
+	if err := s.fillChatState(ctx, &c, includeLastMessage, allowed); err != nil {
+		return nil, err
+	}
 	return &c, nil
 }
 
@@ -421,7 +479,10 @@ func (s *Store) GetMessageContextIn(ctx context.Context, messageID string, befor
 	if err != nil {
 		return nil, fmt.Errorf("get message context: %w", err)
 	}
-	result, err := s.messageContext(ctx, target, before, after)
+	if err := s.enrichMessageReactions(ctx, &target, jids); err != nil {
+		return nil, err
+	}
+	result, err := s.messageContext(ctx, target, before, after, jids)
 	if err != nil || target.QuotedMessageID == "" || target.QuotedChatJID == "" {
 		return result, err
 	}
@@ -431,17 +492,17 @@ func (s *Store) GetMessageContextIn(ctx context.Context, messageID string, befor
 	if s.ResolveLIDToJID(target.QuotedChatJID) != s.ResolveLIDToJID(target.ChatJID) {
 		return result, nil
 	}
-	result.QuotedMessage, err = s.quotedMessage(ctx, target.QuotedMessageID, target.ChatJID)
+	result.QuotedMessage, err = s.quotedMessage(ctx, target.QuotedMessageID, target.ChatJID, jids)
 	result.QuotedMessageMissing = result.QuotedMessage == nil
 	return result, err
 }
 
-func (s *Store) messageContext(ctx context.Context, target Message, before, after int) (*MessageContext, error) {
-	beforeMsgs, err := s.queryContextWindow(ctx, target.ChatJID, target.Timestamp, before, false)
+func (s *Store) messageContext(ctx context.Context, target Message, before, after int, allowed []string) (*MessageContext, error) {
+	beforeMsgs, err := s.queryContextWindow(ctx, target.ChatJID, target.Timestamp, before, false, allowed)
 	if err != nil {
 		return nil, err
 	}
-	afterMsgs, err := s.queryContextWindow(ctx, target.ChatJID, target.Timestamp, after, true)
+	afterMsgs, err := s.queryContextWindow(ctx, target.ChatJID, target.Timestamp, after, true, allowed)
 	if err != nil {
 		return nil, err
 	}
@@ -454,7 +515,7 @@ func (s *Store) messageContext(ctx context.Context, target Message, before, afte
 
 // messageInChat returns the cached message with the exact key (messageID,
 // chatJID), or nil when there is none.
-func (s *Store) messageInChat(ctx context.Context, messageID, chatJID string) (*Message, error) {
+func (s *Store) messageInChat(ctx context.Context, messageID, chatJID string, allowed []string) (*Message, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT `+listMessageColumns+`
 		FROM messages
@@ -467,15 +528,21 @@ func (s *Store) messageInChat(ctx context.Context, messageID, chatJID string) (*
 	if err != nil {
 		return nil, fmt.Errorf("get message: %w", err)
 	}
+	if err := s.enrichMessageReactions(ctx, &m, allowed); err != nil {
+		return nil, err
+	}
 	return &m, nil
 }
 
 // quotedMessage looks up the cached message a reply quotes, by message ID in
 // the quoted chat or one of its aliases (see chatAliases). Returns nil when
 // the message is not cached.
-func (s *Store) quotedMessage(ctx context.Context, messageID, chatJID string) (*Message, error) {
+func (s *Store) quotedMessage(ctx context.Context, messageID, chatJID string, allowed []string) (*Message, error) {
 	for _, chat := range append([]string{chatJID}, s.chatAliases(ctx, chatJID)...) {
-		m, err := s.messageInChat(ctx, messageID, chat)
+		if allowed != nil && !slices.Contains(allowed, chat) {
+			continue
+		}
+		m, err := s.messageInChat(ctx, messageID, chat, allowed)
 		if err != nil || m != nil {
 			return m, err
 		}
@@ -541,7 +608,7 @@ func (s *Store) chatNameByJID(ctx context.Context, jid string) string {
 
 // queryContextWindow fetches `limit` messages in chat either strictly before
 // (ascending=false) or strictly after (ascending=true) the anchor timestamp.
-func (s *Store) queryContextWindow(ctx context.Context, chatJID string, anchor time.Time, limit int, ascending bool) ([]Message, error) {
+func (s *Store) queryContextWindow(ctx context.Context, chatJID string, anchor time.Time, limit int, ascending bool, allowed []string) ([]Message, error) {
 	op := "<"
 	order := "DESC"
 	if ascending {
@@ -570,7 +637,16 @@ func (s *Store) queryContextWindow(ctx context.Context, chatJID string, anchor t
 		}
 		out = append(out, m)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	for i := range out {
+		if err := s.enrichMessageReactions(ctx, &out[i], allowed); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // scanListMessageRow scans the projection used by list_messages,
@@ -624,6 +700,15 @@ func (s *Store) scanListMessageRow(ctx context.Context, row interface {
 	var err error
 	m.ReadState, err = s.readState(ctx, m, readEvidence)
 	return m, err
+}
+
+func (s *Store) enrichMessageReactions(ctx context.Context, m *Message, allowed []string) error {
+	if m.Revoked {
+		return nil
+	}
+	var err error
+	m.Reactions, _, err = s.reactionSummary(ctx, s.permittedForms(ctx, m.ChatJID, allowed), m.ID)
+	return err
 }
 
 // resolveSenderPhone returns a full phone (bare user part) for a message

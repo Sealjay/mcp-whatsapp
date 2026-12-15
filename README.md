@@ -168,8 +168,8 @@ The default set is 45 tools grouped by purpose. `-enable-labels` adds four read-
 | Tool | Purpose |
 |---|---|
 | `search_contacts` | Substring search across cached contact names and phone numbers |
-| `list_messages` | Search or page through messages as text. If `get_message_context` reports an ambiguous ID, search within the right `chat_jid` and check the IDs in the results |
-| `list_chats` | List chats with last-message preview; sort by activity or name |
+| `list_messages` | Search or page through messages as text with current reaction counts. If `get_message_context` reports an ambiguous ID, search within the right `chat_jid` and check the IDs in the results |
+| `list_chats` | List chats with last-message preview and a separate `last_incoming_reacted_by_me` flag; sort by activity or name |
 | `get_chat` | Chat metadata by JID |
 | `get_message_context` | Look up a known message ID. Returns JSON with surrounding messages and the original it quotes, if available |
 | `get_poll_results` | Return the tally for a poll we have cached (includes 0-vote options) |
@@ -387,6 +387,14 @@ Keep the same `-store` when restarting to preserve the queue and quota accountin
 - `unknown` means this cache lacks positive read evidence. Older or unsynchronised messages and messages with suppressed receipts can all have this state. Treat it as unknown when presenting unread status.
 
 Read evidence survives restarts and can apply to a message cached after the receipt arrived. The tools expose these per-message states without reader identities or unread totals.
+
+### Find chats waiting for a reply
+
+Call `list_chats` with previews enabled (the default). Keep chats with an incoming preview where both `last_is_from_me` and `last_incoming_reacted_by_me` are `false`. A reaction from someone else does not count as your reply. When the cache knows both addresses for the same chat, the preview and flag take messages from both into account.
+
+Reacting to the latest incoming message changes only `last_incoming_reacted_by_me` to `true`. Removing your reaction or receiving a new message resets it to `false`. The flag also works with previews off. Reactions never move a chat up the list or create an extra message.
+
+`list_messages` shows current reaction counts alongside the original message, for example `[reactions: "👍" x2 (you)]`. It marks your emoji without naming the other people. These results reflect the reactions the cache has received.
 
 ### Edits and deletions
 

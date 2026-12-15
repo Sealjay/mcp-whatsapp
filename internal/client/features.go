@@ -278,9 +278,18 @@ func (c *Client) SendReaction(ctx context.Context, chatJID, messageID, senderJID
 		}
 	}
 
-	reaction := c.waClient().BuildReaction(chat, sender, types.MessageID(messageID), emoji)
-	if _, err := c.sendMessage(ctx, chat, reaction); err != nil {
+	wa := c.waClient()
+	owner := c.reactionOwner()
+	reaction := wa.BuildReaction(chat, sender, types.MessageID(messageID), emoji)
+	resp, err := c.sendMessageWithSession(ctx, wa, chat, reaction)
+	if err != nil {
 		return fmt.Errorf("send reaction: %w", err)
+	}
+	at := reactionTime(reaction.GetReactionMessage().GetSenderTimestampMS(), resp.Timestamp)
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := c.store.RecordReaction(save, owner, chat.ToNonAD().String(), messageID, owner, emoji, at, resp.ID); err != nil {
+		c.log.Warnf("Failed to cache acknowledged reaction: %s", c.redactor.Err(err))
 	}
 	return nil
 }

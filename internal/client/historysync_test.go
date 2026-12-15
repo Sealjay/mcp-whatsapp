@@ -648,6 +648,86 @@ func historyKey(chat, id string, fromMe bool, participant string) *waProto.Messa
 	return k
 }
 
+func TestHistoryAttachedReactionsUseCurrentState(t *testing.T) {
+	ctx := context.Background()
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	c := newHistoryTestClient(t, s)
+	owner := c.reactionOwner()
+	if err := s.CheckAccount(ctx, owner, true, false); err != nil {
+		t.Fatal(err)
+	}
+	const chat = "447700000002@s.whatsapp.net"
+	at := time.Unix(int64(historyTS), 0)
+	if err := s.StoreChat(chat, "Synthetic", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StoreMessage(ctx, store.Message{ID: "target", ChatJID: chat, Sender: "447700000002", Content: "target", Timestamp: at}, nil, nil, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	web := &waProto.WebMessageInfo{Reactions: []*waProto.Reaction{
+		{Key: historyKey(owner, "reaction-peer", false, ""), Text: proto.String("👍"), SenderTimestampMS: proto.Int64(at.Add(time.Second).UnixMilli())},
+		{Key: historyKey(chat, "reaction-self", true, ""), Text: proto.String("❤️"), SenderTimestampMS: proto.Int64(at.Add(2 * time.Second).UnixMilli())},
+	}}
+	c.recordAttachedReactions(ctx, web, chat, "target", at)
+	msgs, err := s.ListMessages(ctx, store.ListMessagesParams{ChatJID: chat, IncludeContext: false})
+	if err != nil || len(msgs) != 1 || len(msgs[0].Reactions) != 2 {
+		t.Fatalf("attached reactions = %+v, %v", msgs, err)
+	}
+	var own bool
+	for _, r := range msgs[0].Reactions {
+		if r.Emoji == "❤️" {
+			own = r.ByMe
+		}
+	}
+	if !own {
+		t.Fatalf("own attached reaction not identified: %+v", msgs[0].Reactions)
+	}
+}
+
+func TestHistoryStandaloneReactionDoesNotCreateMessageOrAdvanceChat(t *testing.T) {
+	ctx := context.Background()
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	c := newHistoryTestClient(t, s)
+	owner := c.reactionOwner()
+	if err := s.CheckAccount(ctx, owner, true, false); err != nil {
+		t.Fatal(err)
+	}
+	const chat = "447700000002@s.whatsapp.net"
+	at := time.Unix(int64(historyTS), 0)
+	if err := s.StoreChat(chat, "Synthetic", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StoreMessage(ctx, store.Message{ID: "target", ChatJID: chat, Sender: "447700000002", Content: "target", Timestamp: at}, nil, nil, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	inner := historyKey(owner, "target", false, "") // Direct-chat inner RemoteJID may be our own account.
+	reaction := &waProto.Message{ReactionMessage: &waProto.ReactionMessage{Key: inner, Text: proto.String("🔥")}}
+	wrapped := &waProto.Message{EphemeralMessage: &waProto.FutureProofMessage{Message: reaction}}
+	envelope := historyMsg(historyKey(chat, "reaction-envelope", false, ""), wrapped)
+	envelope.Message.MessageTimestamp = proto.Uint64(historyTS + 90)
+	runHistorySync(c, chat, envelope)
+	msgs, err := s.ListMessages(ctx, store.ListMessagesParams{ChatJID: chat, IncludeContext: false})
+	if err != nil || len(msgs) != 1 || len(msgs[0].Reactions) != 1 || msgs[0].Reactions[0].Emoji != "🔥" {
+		t.Fatalf("standalone history reaction = %+v, %v", msgs, err)
+	}
+	var count int
+	if err := s.DB().QueryRow("SELECT count(*) FROM messages WHERE id='reaction-envelope'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("reaction envelope rows=%d, err=%v", count, err)
+	}
+	chatRow, err := s.GetChat(ctx, chat, true)
+	if err != nil || chatRow.LastMessageTime.After(at) {
+		t.Fatalf("standalone reaction advanced chat: %+v, %v", chatRow, err)
+	}
+}
+
 func runHistorySync(c *Client, chat string, msgs ...*waProto.HistorySyncMsg) {
 	c.handleHistorySync(&events.HistorySync{Data: &waProto.HistorySync{
 		SyncType:      waProto.HistorySync_RECENT.Enum(),

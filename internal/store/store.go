@@ -70,22 +70,30 @@ type Message struct {
 	// reply's own chat unless WhatsApp named another), the quoted sender's
 	// JID and a bounded copy of the quoted text. They are empty for a
 	// message that is not a reply.
-	QuotedMessageID string `json:"quoted_message_id,omitempty"`
-	QuotedChatJID   string `json:"quoted_chat_jid,omitempty"`
-	QuotedSenderJID string `json:"quoted_sender_jid,omitempty"`
-	QuotedText      string `json:"quoted_text,omitempty"`
+	QuotedMessageID string            `json:"quoted_message_id,omitempty"`
+	QuotedChatJID   string            `json:"quoted_chat_jid,omitempty"`
+	QuotedSenderJID string            `json:"quoted_sender_jid,omitempty"`
+	QuotedText      string            `json:"quoted_text,omitempty"`
+	Reactions       []ReactionSummary `json:"reactions,omitempty"`
 }
 
 // Chat is a cached WhatsApp chat.
 type Chat struct {
-	JID             string    `json:"jid"`
-	Name            string    `json:"name"`
-	LastMessageTime time.Time `json:"last_message_time"`
-	LastMessage     string    `json:"last_message,omitempty"`
-	LastSender      string    `json:"last_sender,omitempty"`
-	LastIsFromMe    bool      `json:"last_is_from_me"`
-	PhoneNumber     string    `json:"phone_number,omitempty"`
-	IsGroup         bool      `json:"is_group"`
+	JID                     string    `json:"jid"`
+	Name                    string    `json:"name"`
+	LastMessageTime         time.Time `json:"last_message_time"`
+	LastMessage             string    `json:"last_message,omitempty"`
+	LastSender              string    `json:"last_sender,omitempty"`
+	LastIsFromMe            bool      `json:"last_is_from_me"`
+	LastIncomingReactedByMe bool      `json:"last_incoming_reacted_by_me"`
+	PhoneNumber             string    `json:"phone_number,omitempty"`
+	IsGroup                 bool      `json:"is_group"`
+}
+
+type ReactionSummary struct {
+	Emoji string `json:"emoji"`
+	Count int    `json:"count"`
+	ByMe  bool   `json:"by_me,omitempty"`
 }
 
 // Contact is a directory entry derived from chat history.
@@ -526,6 +534,17 @@ CREATE TABLE IF NOT EXISTS deleted_for_me (
 	PRIMARY KEY (message_id, chat_jid)
 );
 
+CREATE TABLE IF NOT EXISTS message_reactions (
+	owner_jid TEXT NOT NULL,
+	chat_jid TEXT NOT NULL,
+	message_id TEXT NOT NULL,
+	reactor_jid TEXT NOT NULL,
+	emoji TEXT NOT NULL,
+	event_at TEXT,
+	envelope_id TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (owner_jid, chat_jid, message_id, reactor_jid)
+);
+
 CREATE TABLE IF NOT EXISTS message_reads (
 	owner_jid TEXT NOT NULL,
 	chat_jid TEXT NOT NULL,
@@ -723,6 +742,16 @@ func migrateSchema(db *sql.DB) error {
 	}
 	if err := normalizeStoredTimestampPrecision(db); err != nil {
 		return err
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS message_reactions (
+		owner_jid TEXT NOT NULL, chat_jid TEXT NOT NULL, message_id TEXT NOT NULL,
+		reactor_jid TEXT NOT NULL, emoji TEXT NOT NULL, event_at TEXT, envelope_id TEXT NOT NULL DEFAULT '',
+		PRIMARY KEY (owner_jid, chat_jid, message_id, reactor_jid)
+	)`); err != nil {
+		return fmt.Errorf("create message reactions: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_message_reactions_target ON message_reactions(owner_jid, message_id, chat_jid)`); err != nil {
+		return fmt.Errorf("create reaction target index: %w", err)
 	}
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages(chat_jid, timestamp DESC, id DESC)`); err != nil {
 		return fmt.Errorf("create chat message index: %w", err)

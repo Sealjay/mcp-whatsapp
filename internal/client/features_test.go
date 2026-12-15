@@ -13,7 +13,9 @@ import (
 	"go.mau.fi/whatsmeow/proto/waAdv"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/sealjay/mcp-whatsapp/internal/ratelimit"
 	"github.com/sealjay/mcp-whatsapp/internal/store"
@@ -165,6 +167,70 @@ func TestSendReaction_GoesThroughRateLimiter(t *testing.T) {
 	}
 	if err := c.SendReaction(ratelimit.WithBypass(ctx), chat, "a3", "", "😂"); err != nil {
 		t.Fatalf("reaction with the override: %v", err)
+	}
+}
+
+func TestSendReaction_CachesOnlyAcknowledgedSend(t *testing.T) {
+	c, _ := newOfflinePairedClient(t, nil)
+	ctx := context.Background()
+	const chat = "447700000001@s.whatsapp.net"
+	if err := c.store.CheckAccount(ctx, c.reactionOwner(), true, false); err != nil {
+		t.Fatal(err)
+	}
+	seedReactionMessage(t, c, "target", chat, "447700000001", false)
+	c.waSend = func(context.Context, types.JID, *waProto.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		return whatsmeow.SendResponse{}, fmt.Errorf("offline failure")
+	}
+	if err := c.SendReaction(ctx, chat, "target", "", "👍"); err == nil {
+		t.Fatal("failed send reported success")
+	}
+	msgs, err := c.store.ListMessages(ctx, store.ListMessagesParams{ChatJID: chat, IncludeContext: false})
+	if err != nil || len(msgs) != 1 || len(msgs[0].Reactions) != 0 {
+		t.Fatalf("failed send changed cache: %+v, %v", msgs, err)
+	}
+	c.waSend = func(context.Context, types.JID, *waProto.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		return whatsmeow.SendResponse{ID: "ack", Timestamp: time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)}, nil
+	}
+	if err := c.SendReaction(ctx, chat, "target", "", "👍"); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err = c.store.ListMessages(ctx, store.ListMessagesParams{ChatJID: chat, IncludeContext: false})
+	if err != nil || len(msgs) != 1 || len(msgs[0].Reactions) != 1 || !msgs[0].Reactions[0].ByMe {
+		t.Fatalf("acknowledged send not cached: %+v, %v", msgs, err)
+	}
+}
+
+func TestLiveReactionUsesObservedSenderNotInnerKey(t *testing.T) {
+	c, _ := newOfflinePairedClient(t, nil)
+	ctx := context.Background()
+	owner := c.reactionOwner()
+	if err := c.store.CheckAccount(ctx, owner, true, false); err != nil {
+		t.Fatal(err)
+	}
+	chat, _ := types.ParseJID("447700000001@s.whatsapp.net")
+	at := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	if err := c.store.StoreChat(chat.String(), "Synthetic", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.StoreMessage(ctx, store.Message{ID: "target", ChatJID: chat.String(), Sender: "447700000001", Content: "target", Timestamp: at}, nil, nil, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	peer, _ := types.ParseJID("447700000001@s.whatsapp.net")
+	c.handleMessage(&events.Message{Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: chat, Sender: peer}, ID: "peer-reaction", Timestamp: at.Add(time.Second)}, Message: &waProto.Message{ReactionMessage: &waProto.ReactionMessage{Key: &waProto.MessageKey{RemoteJID: proto.String(owner), ID: proto.String("target"), FromMe: proto.Bool(true)}, Text: proto.String("👍")}}})
+	msgs, err := c.store.ListMessages(ctx, store.ListMessagesParams{ChatJID: chat.String(), IncludeContext: false})
+	if err != nil || len(msgs) != 1 || len(msgs[0].Reactions) != 1 || msgs[0].Reactions[0].ByMe {
+		t.Fatalf("spoofed inner key changed self identity: %+v, %v", msgs, err)
+	}
+	self, _ := types.ParseJID(owner)
+	c.handleMessage(&events.Message{Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: chat, Sender: self, IsFromMe: true}, ID: "self-reaction", Timestamp: at.Add(2 * time.Second)}, Message: &waProto.Message{ReactionMessage: &waProto.ReactionMessage{Key: &waProto.MessageKey{RemoteJID: proto.String(chat.String()), ID: proto.String("target"), FromMe: proto.Bool(false)}, Text: proto.String("❤️")}}})
+	msgs, err = c.store.ListMessages(ctx, store.ListMessagesParams{ChatJID: chat.String(), IncludeContext: false})
+	if err != nil || len(msgs) != 1 || len(msgs[0].Reactions) != 2 {
+		t.Fatalf("live reactions = %+v, %v", msgs, err)
+	}
+	for _, reaction := range msgs[0].Reactions {
+		if reaction.Emoji == "❤️" && !reaction.ByMe {
+			t.Fatalf("outer self sender was not trusted: %+v", reaction)
+		}
 	}
 }
 
@@ -609,4 +675,28 @@ func TestTextSendLostAcknowledgement(t *testing.T) {
 		t.Fatalf("attempts=%d: %+v", attempts, r)
 	}
 	t.Logf("%d send attempt: %s", attempts, r.Message)
+}
+
+func TestReactionOrderingWithinSecond(t *testing.T) {
+	c, _ := newOfflinePairedClient(t, nil)
+	owner := c.reactionOwner()
+	ctx := t.Context()
+	if err := c.store.CheckAccount(ctx, owner, true, false); err != nil {
+		t.Fatal(err)
+	}
+	chat, _ := types.ParseJID("447700000001@s.whatsapp.net")
+	seedReactionMessage(t, c, "target", chat.String(), chat.User, false)
+	at := time.Unix(1800000000, 0)
+	for i, emoji := range []string{"👍", "", "❤️"} {
+		r := &waProto.ReactionMessage{Key: &waProto.MessageKey{ID: proto.String("target")}, Text: proto.String(emoji), SenderTimestampMS: proto.Int64(at.UnixMilli() + int64(i+1)*100)}
+		c.handleMessage(&events.Message{Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: chat, IsFromMe: true}, ID: fmt.Sprintf("r%d", i), Timestamp: at}, Message: &waProto.Message{ReactionMessage: r}})
+	}
+	// Older history must not undo the later re-addition.
+	if err := c.store.RecordReaction(ctx, owner, chat.String(), "target", owner, "👍", at.Add(150*time.Millisecond), "old"); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := c.store.ListMessages(ctx, store.ListMessagesParams{ChatJID: chat.String(), IncludeContext: false})
+	if err != nil || len(msgs) != 1 || len(msgs[0].Reactions) != 1 || msgs[0].Reactions[0].Emoji != "❤️" {
+		t.Fatalf("same-second reaction ordering: %+v, %v", msgs, err)
+	}
 }

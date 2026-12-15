@@ -189,6 +189,12 @@ func (c *Client) handleMessage(msg *events.Message) {
 		msg.Info.Timestamp,
 		msg.Message,
 	)
+	if isReaction(msg.Message) {
+		if err := c.recordLiveReaction(ctx, msg, nm.chatJID); err != nil {
+			c.log.Warnf("Failed to store reaction: %s", c.redactor.Err(err))
+		}
+		return
+	}
 
 	nm.msg.ArchivePrivate = nm.msg.MediaType != "" && (msg.Info.Chat == types.StatusBroadcastJID || archivePrivate(msg))
 
@@ -254,6 +260,45 @@ func (c *Client) handleMessage(msg *events.Message) {
 	} else if nm.msg.Content != "" {
 		c.log.Infof("[%s] %s %s: %s", ts, direction, c.redactor.JID(nm.msg.Sender), c.redactor.Body(nm.msg.Content))
 	}
+}
+
+func isReaction(m *waProto.Message) bool {
+	return m.GetReactionMessage() != nil || m.GetEncReactionMessage() != nil
+}
+
+func reactionTime(ms int64, fallback time.Time) time.Time {
+	if ms > 0 {
+		return time.UnixMilli(ms)
+	}
+	return fallback
+}
+
+func (c *Client) reactionOwner() string {
+	wa := c.waClient()
+	if wa == nil || wa.Store == nil || wa.Store.ID == nil {
+		return ""
+	}
+	return wa.Store.ID.ToNonAD().String()
+}
+
+func (c *Client) recordLiveReaction(ctx context.Context, msg *events.Message, chat string) error {
+	r := msg.Message.GetReactionMessage()
+	if msg.Message.GetEncReactionMessage() != nil {
+		var err error
+		r, err = c.waClient().DecryptReaction(ctx, msg)
+		if err != nil {
+			return err
+		}
+	}
+	if r == nil || r.GetKey() == nil || r.GetKey().GetID() == "" {
+		return nil
+	}
+	owner := c.reactionOwner()
+	reactor := owner
+	if !msg.Info.IsFromMe {
+		reactor = msg.Info.Sender.ToNonAD().String()
+	}
+	return c.store.RecordReaction(ctx, owner, chat, r.GetKey().GetID(), reactor, r.GetText(), reactionTime(r.GetSenderTimestampMS(), msg.Info.Timestamp), msg.Info.ID)
 }
 
 // handleHistorySync processes a bulk history payload from WhatsApp.
@@ -322,15 +367,23 @@ func (c *Client) handleHistorySync(historySync *events.HistorySync) {
 			continue
 		}
 
-		latestMsg := messages[0]
-		if latestMsg == nil || latestMsg.Message == nil {
-			continue
+		var latestTime time.Time
+		for _, candidate := range messages {
+			if candidate == nil || candidate.Message == nil || candidate.Message.GetMessage() == nil {
+				continue
+			}
+			if isReaction((&events.Message{RawMessage: candidate.Message.GetMessage()}).UnwrapRaw().Message) {
+				continue
+			}
+			ts := candidate.Message.GetMessageTimestamp()
+			if ts != 0 {
+				latestTime = time.Unix(int64(ts), 0)
+				break
+			}
 		}
-		ts := latestMsg.Message.GetMessageTimestamp()
-		if ts == 0 {
-			continue
+		if !latestTime.IsZero() {
+			_ = c.store.StoreChat(chatJID, name, latestTime)
 		}
-		_ = c.store.StoreChat(chatJID, name, time.Unix(int64(ts), 0))
 
 		// Poll votes, edits and deletes for everyone are applied once the
 		// conversation's messages are stored: they may target a message
@@ -354,6 +407,21 @@ func (c *Client) handleHistorySync(historySync *events.HistorySync) {
 			}
 
 			msgTS := msg.Message.GetMessageTimestamp()
+			fallbackAt := time.Time{}
+			if msgTS != 0 {
+				fallbackAt = time.Unix(int64(msgTS), 0)
+			}
+			if msg.Message.Key != nil {
+				c.recordAttachedReactions(ctx, msg.Message, chatJID, msg.Message.Key.GetID(), fallbackAt)
+			}
+			if isReaction(evt.Message) {
+				if parsed, err := c.waClient().ParseWebMessage(jid, msg.Message); err == nil {
+					if err := c.recordLiveReaction(ctx, parsed, chatJID); err != nil {
+						c.log.Warnf("Failed to store history reaction: %s", c.redactor.Err(err))
+					}
+				}
+				continue
+			}
 			if msgTS == 0 {
 				continue
 			}
@@ -520,6 +588,38 @@ func (c *Client) handleHistorySync(historySync *events.HistorySync) {
 		c.replayCalendarEventEdits(ctx, "")
 	}
 	c.log.Infof("History sync complete. Stored %d messages.", syncedCount)
+}
+
+func (c *Client) recordAttachedReactions(ctx context.Context, web *waProto.WebMessageInfo, chat, targetID string, fallback time.Time) {
+	if web == nil || targetID == "" {
+		return
+	}
+	owner := c.reactionOwner()
+	for _, reaction := range web.GetReactions() {
+		key := reaction.GetKey()
+		if key == nil {
+			continue
+		}
+		reactor := owner
+		if !key.GetFromMe() {
+			raw := chat
+			if strings.HasSuffix(chat, "@g.us") {
+				raw = key.GetParticipant()
+			}
+			if raw == "" {
+				continue
+			}
+			if jid, err := types.ParseJID(raw); err == nil {
+				reactor = jid.ToNonAD().String()
+			} else {
+				continue
+			}
+		}
+		at := reactionTime(reaction.GetSenderTimestampMS(), fallback)
+		if err := c.store.RecordReaction(ctx, owner, chat, targetID, reactor, reaction.GetText(), at, key.GetID()); err != nil {
+			c.log.Warnf("Failed to store attached reaction: %s", c.redactor.Err(err))
+		}
+	}
 }
 
 // applyPollCreation handles a poll-creation message: it gives the row a
