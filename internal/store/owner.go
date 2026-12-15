@@ -36,6 +36,7 @@ func (s *Store) CheckAccount(ctx context.Context, account string, claim, adopt b
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM chats UNION ALL SELECT 1 FROM messages
 		UNION ALL SELECT 1 FROM poll_votes UNION ALL SELECT 1 FROM pending_poll_votes UNION ALL SELECT 1 FROM deleted_for_me
+		UNION ALL SELECT 1 FROM pending_calendar_event_edits
 		UNION ALL SELECT 1 FROM labels UNION ALL SELECT 1 FROM chat_labels
 		UNION ALL SELECT 1 FROM transcripts UNION ALL SELECT 1 FROM meta
 	)`).Scan(&populated)

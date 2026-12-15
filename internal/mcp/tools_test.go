@@ -16,6 +16,7 @@ import (
 // drifts.
 var expectedToolNames = []string{
 	"block_contact",
+	"create_event",
 	"create_group",
 	"delete_message",
 	"download_media",
@@ -34,6 +35,7 @@ var expectedToolNames = []string{
 	"leave_group",
 	"list_chats",
 	"list_chats_by_label",
+	"list_events",
 	"list_groups",
 	"list_labels",
 	"list_messages",
@@ -127,7 +129,7 @@ func TestNewServer_RegistersAllTools(t *testing.T) {
 
 func TestNewServer_ToolCount(t *testing.T) {
 	s := NewServer(nil, nil, true)
-	const want = 47
+	const want = 49
 	if got := len(s.MCP().ListTools()); got != want {
 		t.Errorf("tool count = %d, want %d", got, want)
 	}
@@ -140,8 +142,8 @@ func TestNewServer_LabelsDisabledDoesNotAdvertiseLabelTools(t *testing.T) {
 			t.Errorf("label tool %q is advertised while labels are disabled", name)
 		}
 	}
-	if got := len(s.MCP().ListTools()); got != 43 {
-		t.Fatalf("default tool count = %d, want 43", got)
+	if got := len(s.MCP().ListTools()); got != 45 {
+		t.Fatalf("default tool count = %d, want 45", got)
 	}
 }
 
@@ -163,6 +165,7 @@ func TestToolsByDomain(t *testing.T) {
 		"tools_message.go":    {"edit_message", "mark_read"},
 		"tools_groups.go":     {"create_group", "leave_group"},
 		"tools_media.go":      {"send_poll", "send_contact_card"},
+		"tools_events.go":     {"create_event", "list_events"},
 		"tools_labels.go":     {"list_labels"},
 		"tools_privacy.go":    {"get_blocklist", "send_presence"},
 		"tools_transcribe.go": {"transcribe_audio"},
@@ -190,6 +193,7 @@ var expectedReadOnlyTools = map[string]bool{
 	"is_on_whatsapp":       true,
 	"list_chats":           true,
 	"list_chats_by_label":  true,
+	"list_events":          true,
 	"list_groups":          true,
 	"list_labels":          true,
 	"list_messages":        true,

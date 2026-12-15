@@ -40,6 +40,7 @@ const (
 // requires an entry for each registered tool.
 var chatToolPolicy = map[string]chatPolicy{
 	"block_contact":             chatDenied,
+	"create_event":              chatScoped,
 	"create_group":              chatDenied,
 	"delete_message":            chatScoped,
 	"download_media":            chatScoped,
@@ -59,6 +60,7 @@ var chatToolPolicy = map[string]chatPolicy{
 	"list_chats":                chatFiltered,
 	"list_chats_by_label":       chatDenied,
 	"list_labels":               chatDenied,
+	"list_events":               chatFiltered,
 	"list_groups":               chatFiltered,
 	"list_messages":             chatFiltered,
 	"mark_chat_read":            chatScoped,
@@ -91,6 +93,7 @@ var chatToolPolicy = map[string]chatPolicy{
 // chatToolArgs names the argument holding the target chat of each chatScoped
 // tool. "recipient" values are send targets (phone digits or JID).
 var chatToolArgs = map[string]string{
+	"create_event":              "recipient",
 	"delete_message":            "chat_jid",
 	"download_media":            "chat_jid",
 	"edit_message":              "chat_jid",

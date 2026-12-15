@@ -3,6 +3,7 @@ package mcp
 // Every tool is explicitly reviewed; unknown tools fail closed in read-only mode.
 var readOnlyToolAccess = map[string]bool{
 	"block_contact":             false,
+	"create_event":              false,
 	"create_group":              false,
 	"delete_message":            false,
 	"download_media":            true,
@@ -21,6 +22,7 @@ var readOnlyToolAccess = map[string]bool{
 	"leave_group":               false,
 	"list_chats":                true,
 	"list_chats_by_label":       true,
+	"list_events":               true,
 	"list_labels":               true,
 	"list_groups":               true,
 	"list_messages":             true,
@@ -59,6 +61,7 @@ var readOnlyToolAccess = map[string]bool{
 //   - tools_message.go — message mutation & history (edit, delete, mark_read, sync, …)
 //   - tools_groups.go  — group management (create, leave, participants, settings, …)
 //   - tools_media.go   — polls + contact cards
+//   - tools_events.go  — WhatsApp events
 //   - tools_privacy.go — blocklist, presence, privacy settings, status message
 //
 // Shared helpers live in tools_core.go (parseTimestamp, normalizeRecipientToChatJID,
@@ -74,6 +77,7 @@ func (s *Server) registerTools() {
 
 	// Phase 2 — polls + contact cards.
 	s.registerMediaTools()
+	s.registerEventTools()
 
 	if s.labelsEnabled {
 		s.registerLabelTools()

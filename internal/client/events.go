@@ -48,6 +48,7 @@ func (c *Client) StartEventHandler() {
 			c.log.Infof("Connected to WhatsApp")
 			c.wakeArchive()
 			c.replayPendingPollVotes(nil)
+			c.replayCalendarEventEdits(context.Background(), "")
 			if c.labelsEnabled {
 				go c.maybeInitialLabelSync()
 			}
@@ -81,6 +82,7 @@ func (c *Client) StartEventHandler() {
 	c.handlerInstalled = true
 	c.waMu.Unlock()
 	c.replayPendingPollVotes(nil)
+	c.replayCalendarEventEdits(context.Background(), "")
 }
 
 // normalizedMessage holds the result of normalizeIncomingMessage: the
@@ -158,6 +160,7 @@ func (c *Client) normalizeIncomingMessage(
 		Filename:   filename,
 		URL:        url,
 		DirectPath: directPath,
+		Event:      calendarEventOf(raw),
 	}
 	c.applyQuote(&m, raw, chatJID)
 
@@ -213,6 +216,11 @@ func (c *Client) handleMessage(msg *events.Message) {
 
 	// Edits and deletes for everyone change the cached original instead of
 	// adding a row.
+	if isCalendarEventEdit(msg.Message) {
+		c.queueCalendarEventEdit(ctx, msg)
+		c.replayCalendarEventEdits(ctx, msg.Info.Chat.ToNonAD().String())
+		return
+	}
 	if ch, ok := c.messageChangeOf(ctx, msg.Message, msg); ok {
 		c.applyChange(ctx, nm.chatJID, msg.Info.Chat, changerOf(msg), ch)
 		return
@@ -231,6 +239,9 @@ func (c *Client) handleMessage(msg *events.Message) {
 	c.queueArchive(ctx, nm, 0)
 	if pollOptions != nil {
 		c.replayPendingPollVotes([]string{msg.Info.Chat.String()})
+	}
+	if nm.msg.Event != nil {
+		c.replayCalendarEventEdits(ctx, msg.Info.Chat.ToNonAD().String())
 	}
 
 	direction := "<-"
@@ -326,6 +337,7 @@ func (c *Client) handleHistorySync(historySync *events.HistorySync) {
 		// further on in the same batch (history runs newest first).
 		var votes []pendingVote
 		var changes []pendingChange
+		var encryptedEdits []*events.Message
 
 		for _, msg := range messages {
 			if msg == nil || msg.Message == nil {
@@ -352,6 +364,15 @@ func (c *Client) handleHistorySync(historySync *events.HistorySync) {
 			// Other protocol messages are not stored.
 			if evt.IsEdit || evt.Message.GetProtocolMessage() != nil || evt.Message.GetSecretEncryptedMessage() != nil {
 				if parsed, err := c.waClient().ParseWebMessage(jid, msg.Message); err == nil {
+					if evt.Message.GetSecretEncryptedMessage() != nil {
+						parsed.Message = evt.Message
+						if isCalendarEventEdit(parsed.Message) {
+							c.queueCalendarEventEdit(ctx, parsed)
+						} else {
+							encryptedEdits = append(encryptedEdits, parsed)
+						}
+						continue
+					}
 					if ch, ok := c.messageChangeOf(ctx, evt.Message, parsed); ok {
 						changes = append(changes, pendingChange{who: changerOf(parsed), ch: ch})
 					}
@@ -418,9 +439,9 @@ func (c *Client) handleHistorySync(historySync *events.HistorySync) {
 			}
 
 			pollOptions := applyPollCreation(&nm, evt.Message)
-			if pollOptions != nil {
-				if err := c.storeHistoryPollSecret(ctx, jid, msg.Message); err != nil {
-					c.log.Warnf("Failed to store history poll secret: %s", c.redactor.Err(err))
+			if pollOptions != nil || nm.msg.Event != nil {
+				if err := c.storeHistoryMessageSecret(ctx, jid, msg.Message); err != nil {
+					c.log.Warnf("Failed to store a history message secret")
 				}
 			}
 
@@ -465,6 +486,11 @@ func (c *Client) handleHistorySync(historySync *events.HistorySync) {
 			}
 		}
 
+		for _, evt := range encryptedEdits {
+			if ch, ok := c.messageChangeOf(ctx, evt.Message, evt); ok {
+				changes = append(changes, pendingChange{who: changerOf(evt), ch: ch})
+			}
+		}
 		slices.Reverse(changes)
 		sort.SliceStable(changes, func(i, j int) bool {
 			return changes[i].ch.at.Before(changes[j].ch.at)
@@ -474,6 +500,7 @@ func (c *Client) handleHistorySync(historySync *events.HistorySync) {
 				archiveBatchComplete = false
 			}
 		}
+		c.replayCalendarEventEdits(ctx, jid.ToNonAD().String())
 	}
 
 	if archiveBatch != 0 {
@@ -490,6 +517,7 @@ func (c *Client) handleHistorySync(historySync *events.HistorySync) {
 	}
 	if len(historySync.Data.GetPhoneNumberToLidMappings()) > 0 {
 		c.replayPendingPollVotes(nil)
+		c.replayCalendarEventEdits(ctx, "")
 	}
 	c.log.Infof("History sync complete. Stored %d messages.", syncedCount)
 }
@@ -531,8 +559,8 @@ func pollCreation(m *waProto.Message) *waProto.PollCreationMessage {
 	return nil
 }
 
-// storeNormalized persists a normalised message and, for poll creations,
-// the option names returned by applyPollCreation.
+// storeNormalized persists a normalised message with its event details, if any,
+// and, for poll creations, the option names returned by applyPollCreation.
 func (c *Client) storeNormalized(ctx context.Context, nm normalizedMessage, pollOptions []string) error {
 	if err := c.store.StoreMessage(ctx, nm.msg, nm.mediaKey, nm.fileSHA256, nm.fileEncSHA256, nm.fileLength); err != nil {
 		return err
@@ -665,8 +693,7 @@ func (c *Client) resolveChatNameFallback(ctx context.Context, jid types.JID, sen
 	return jid.User
 }
 
-// extractTextContent returns plain text, media captions, WhatsApp Business
-// message text (see businessText), or rendered contact cards.
+// extractTextContent returns text, captions and rendered business, event and contact messages.
 func extractTextContent(msg *waProto.Message) string {
 	if msg == nil {
 		return ""
@@ -688,6 +715,9 @@ func extractTextContent(msg *waProto.Message) string {
 	}
 	if text := businessText(msg); text != "" {
 		return text
+	}
+	if event := calendarEventText(msg); event != "" {
+		return event
 	}
 	return contactCardText(msg)
 }
@@ -833,15 +863,13 @@ func (c *Client) recordPollVote(ctx context.Context, pollID, chatJID, voterJID s
 	return nil
 }
 
-func (c *Client) pollVoteOwner() string {
-	if c.waClient() == nil || c.waClient().Store == nil || c.waClient().Store.ID == nil || c.store == nil {
+func (c *Client) cacheOwnerJID() string {
+	wa := c.waClient()
+	if wa == nil || wa.Store == nil || c.store == nil {
 		return ""
 	}
-	owner := c.waClient().Store.ID.ToNonAD()
-	if owner.User == "" || owner.Server != types.DefaultUserServer {
-		return ""
-	}
-	return owner.String()
+	owner, _ := storeAccount(wa.Store, true)
+	return owner
 }
 
 func validatePendingPollMessage(msg *events.Message) error {
@@ -868,7 +896,7 @@ func validatePendingPollMessage(msg *events.Message) error {
 }
 
 func (c *Client) queueHistoryPollVote(ctx context.Context, msg *events.Message) *store.PendingPollVote {
-	owner := c.pollVoteOwner()
+	owner := c.cacheOwnerJID()
 	if owner == "" {
 		return nil
 	}
@@ -911,7 +939,7 @@ func (c *Client) logPollVoteError(err error) {
 }
 
 func (c *Client) pendingPollVotes(chats []string) []store.PendingPollVote {
-	owner := c.pollVoteOwner()
+	owner := c.cacheOwnerJID()
 	if owner == "" {
 		return nil
 	}
@@ -931,7 +959,7 @@ func (c *Client) replayPendingPollVotes(chats []string) {
 }
 
 func (c *Client) replayPendingPollVote(ctx context.Context, pending store.PendingPollVote) {
-	if pending.OwnerJID != c.pollVoteOwner() {
+	if pending.OwnerJID != c.cacheOwnerJID() {
 		return
 	}
 	chat, chatErr := types.ParseJID(pending.ChatJID)
@@ -979,8 +1007,8 @@ func (c *Client) storeHistoryPollMappings(ctx context.Context, history *waProto.
 
 // Secret storage follows whatsmeow's historical storage rules, which differ
 // from ParseWebMessage's crypto sender (notably OriginalSelfAuthorUserJID).
-func (c *Client) storeHistoryPollSecret(ctx context.Context, chat types.JID, info *waProto.WebMessageInfo) error {
-	if len(info.GetMessageSecret()) == 0 || c.pollVoteOwner() == "" {
+func (c *Client) storeHistoryMessageSecret(ctx context.Context, chat types.JID, info *waProto.WebMessageInfo) error {
+	if len(info.GetMessageSecret()) == 0 || c.cacheOwnerJID() == "" {
 		return nil
 	}
 	key := info.GetKey()
@@ -998,14 +1026,14 @@ func (c *Client) storeHistoryPollSecret(ctx context.Context, chat types.JID, inf
 		var err error
 		sender, err = types.ParseJID(rawSender)
 		if err != nil {
-			return fmt.Errorf("history poll secret sender: %w", err)
+			return fmt.Errorf("history message secret sender: %w", err)
 		}
 	}
 	if sender.User == "" || sender.Server == "" || key.GetID() == "" {
-		return errors.New("invalid history poll secret identity")
+		return errors.New("invalid history message secret identity")
 	}
 	if c.waClient().Store.MsgSecrets == nil {
-		return errors.New("history poll secret store unavailable")
+		return errors.New("history message secret store unavailable")
 	}
 	return c.waClient().Store.MsgSecrets.PutMessageSecret(ctx, chat, sender, key.GetID(), info.GetMessageSecret())
 }
