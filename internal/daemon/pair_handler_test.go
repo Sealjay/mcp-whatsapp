@@ -437,5 +437,3 @@ func TestFormatPairingCode(t *testing.T) {
 		t.Fatalf("want SHORT unchanged, got %q", got)
 	}
 }
-
-func (f *fakeResetter) PairingError() error { return nil }
