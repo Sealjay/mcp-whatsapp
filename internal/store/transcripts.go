@@ -7,21 +7,6 @@ import (
 	"time"
 )
 
-// transcriptsSchema caches speech-to-text results so a voice note is
-// transcribed at most once.
-const transcriptsSchema = `
-CREATE TABLE IF NOT EXISTS transcripts (
-	message_id TEXT NOT NULL,
-	chat_jid TEXT NOT NULL,
-	text TEXT NOT NULL,
-	language TEXT NOT NULL DEFAULT '',
-	model TEXT NOT NULL DEFAULT '',
-	duration_s REAL NOT NULL DEFAULT 0,
-	created_at TIMESTAMP NOT NULL,
-	PRIMARY KEY (message_id, chat_jid)
-);
-`
-
 // Transcript is a stored transcription of an audio message.
 type Transcript struct {
 	MessageID string    `json:"message_id"`

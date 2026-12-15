@@ -24,7 +24,9 @@ func TestPollTimestampMigrationAndCanonicalWrites(t *testing.T) {
 	defer s.Close()
 
 	if _, err := s.db.Exec(`
-		INSERT INTO poll_votes
+		PRAGMA user_version=0;
+ CREATE TABLE pending_poll_votes(owner_jid TEXT, chat_jid TEXT, sender_jid TEXT,message_id TEXT,timestamp TIMESTAMP,received_at TIMESTAMP,payload BLOB);
+ INSERT INTO poll_votes
 			(poll_message_id, poll_chat_jid, voter_jid, selected_options_json, timestamp)
 		VALUES ('legacy-poll', '123456789@g.us', '447700000001@s.whatsapp.net', '["yes"]', '2026-11-23 09:30:00.123456789-08:00');
 		INSERT INTO pending_poll_votes
@@ -44,7 +46,7 @@ func TestPollTimestampMigrationAndCanonicalWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.db.QueryRow(`SELECT CAST(timestamp AS TEXT), CAST(received_at AS TEXT)
-		FROM pending_poll_votes WHERE message_id='legacy-vote'`).Scan(&pendingTimestamp, &receivedAt); err != nil {
+		FROM pending_envelopes WHERE kind='poll' AND message_id='legacy-vote'`).Scan(&pendingTimestamp, &receivedAt); err != nil {
 		t.Fatal(err)
 	}
 	wantPoll := "2026-11-23 17:30:00.123456789+00:00"
@@ -67,7 +69,7 @@ func TestPollTimestampMigrationAndCanonicalWrites(t *testing.T) {
 	}
 	var newTimestamp, newReceived string
 	if err := s.db.QueryRow(`SELECT CAST(timestamp AS TEXT), CAST(received_at AS TEXT)
-		FROM pending_poll_votes WHERE message_id='new-vote'`).Scan(&newTimestamp, &newReceived); err != nil {
+		FROM pending_envelopes WHERE kind='poll' AND message_id='new-vote'`).Scan(&newTimestamp, &newReceived); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasSuffix(newTimestamp, "+00:00") || !strings.HasSuffix(newReceived, "+00:00") {

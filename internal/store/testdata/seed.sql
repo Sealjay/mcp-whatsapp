@@ -73,10 +73,10 @@ CREATE TABLE IF NOT EXISTS whatsmeow_contacts (
 -- Chats: one direct, one group, one direct that was a LID chat originally,
 -- plus an unresolved @lid chat that SearchContacts must filter out.
 INSERT INTO chats (jid, name, last_message_time) VALUES
-    ('447700000001@s.whatsapp.net', 'Alice',        '2026-01-09 10:00:00'),
-    ('123456789@g.us',              'Project Team', '2026-01-10 12:00:00'),
-    ('447700000002@s.whatsapp.net', 'Bob',          '2026-01-08 08:00:00'),
-    ('55443322@lid',                'LidOnly',      '2026-01-07 07:00:00');
+    ('447700000001@s.whatsapp.net', 'Alice',        '2026-01-09 10:00:00.000000000+00:00'),
+    ('123456789@g.us',              'Project Team', '2026-01-10 12:00:00.000000000+00:00'),
+    ('447700000002@s.whatsapp.net', 'Bob',          '2026-01-08 08:00:00.000000000+00:00'),
+    ('55443322@lid',                'LidOnly',      '2026-01-07 07:00:00.000000000+00:00');
 
 -- Messages: 12 across the three chats, mixed is_from_me and media
 INSERT INTO messages
@@ -84,22 +84,22 @@ INSERT INTO messages
      media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length)
 VALUES
     -- Alice (direct)
-    ('a1', '447700000001@s.whatsapp.net', '447700000001@s.whatsapp.net', 'hello alice',    '2026-01-01 09:00:00', 0, '',      '', '', NULL, NULL, NULL, 0),
-    ('a2', '447700000001@s.whatsapp.net', 'me',                          'hi there',       '2026-01-02 09:05:00', 1, '',      '', '', NULL, NULL, NULL, 0),
-    ('a3', '447700000001@s.whatsapp.net', '447700000001@s.whatsapp.net', 'HOW are you',    '2026-01-03 09:10:00', 0, '',      '', '', NULL, NULL, NULL, 0),
-    ('a4', '447700000001@s.whatsapp.net', 'me',                          'see attached',   '2026-01-04 09:15:00', 1, 'image', 'pic.jpg', 'https://example.com/pic.jpg', X'0102', X'0304', X'0506', 1234),
-    ('a5', '447700000001@s.whatsapp.net', '447700000001@s.whatsapp.net', 'nice pic',       '2026-01-09 10:00:00', 0, '',      '', '', NULL, NULL, NULL, 0),
+    ('a1', '447700000001@s.whatsapp.net', '447700000001@s.whatsapp.net', 'hello alice',    '2026-01-01 09:00:00.000000000+00:00', 0, '',      '', '', NULL, NULL, NULL, 0),
+    ('a2', '447700000001@s.whatsapp.net', 'me',                          'hi there',       '2026-01-02 09:05:00.000000000+00:00', 1, '',      '', '', NULL, NULL, NULL, 0),
+    ('a3', '447700000001@s.whatsapp.net', '447700000001@s.whatsapp.net', 'HOW are you',    '2026-01-03 09:10:00.000000000+00:00', 0, '',      '', '', NULL, NULL, NULL, 0),
+    ('a4', '447700000001@s.whatsapp.net', 'me',                          'see attached',   '2026-01-04 09:15:00.000000000+00:00', 1, 'image', 'pic.jpg', 'https://example.com/pic.jpg', X'0102', X'0304', X'0506', 1234),
+    ('a5', '447700000001@s.whatsapp.net', '447700000001@s.whatsapp.net', 'nice pic',       '2026-01-09 10:00:00.000000000+00:00', 0, '',      '', '', NULL, NULL, NULL, 0),
 
     -- Project Team (group)
-    ('g1', '123456789@g.us',              '447700000001@s.whatsapp.net', 'team kickoff',   '2026-01-05 11:00:00', 0, '',      '', '', NULL, NULL, NULL, 0),
-    ('g2', '123456789@g.us',              'me',                          'agenda please',  '2026-01-06 11:05:00', 1, '',      '', '', NULL, NULL, NULL, 0),
-    ('g3', '123456789@g.us',              '447700000002@s.whatsapp.net', 'on my way',      '2026-01-07 11:10:00', 0, '',      '', '', NULL, NULL, NULL, 0),
-    ('g4', '123456789@g.us',              '447700000002@s.whatsapp.net', 'here we go',     '2026-01-10 12:00:00', 0, '',      '', '', NULL, NULL, NULL, 0),
+    ('g1', '123456789@g.us',              '447700000001@s.whatsapp.net', 'team kickoff',   '2026-01-05 11:00:00.000000000+00:00', 0, '',      '', '', NULL, NULL, NULL, 0),
+    ('g2', '123456789@g.us',              'me',                          'agenda please',  '2026-01-06 11:05:00.000000000+00:00', 1, '',      '', '', NULL, NULL, NULL, 0),
+    ('g3', '123456789@g.us',              '447700000002@s.whatsapp.net', 'on my way',      '2026-01-07 11:10:00.000000000+00:00', 0, '',      '', '', NULL, NULL, NULL, 0),
+    ('g4', '123456789@g.us',              '447700000002@s.whatsapp.net', 'here we go',     '2026-01-10 12:00:00.000000000+00:00', 0, '',      '', '', NULL, NULL, NULL, 0),
 
     -- Bob (direct, originally LID)
-    ('b1', '447700000002@s.whatsapp.net', '447700000002@s.whatsapp.net', 'yo from bob',    '2026-01-02 08:00:00', 0, '',      '', '', NULL, NULL, NULL, 0),
-    ('b2', '447700000002@s.whatsapp.net', 'me',                          'hey bob',        '2026-01-04 08:30:00', 1, '',      '', '', NULL, NULL, NULL, 0),
-    ('b3', '447700000002@s.whatsapp.net', '447700000002@s.whatsapp.net', 'catch up soon',  '2026-01-08 08:00:00', 0, '',      '', '', NULL, NULL, NULL, 0);
+    ('b1', '447700000002@s.whatsapp.net', '447700000002@s.whatsapp.net', 'yo from bob',    '2026-01-02 08:00:00.000000000+00:00', 0, '',      '', '', NULL, NULL, NULL, 0),
+    ('b2', '447700000002@s.whatsapp.net', 'me',                          'hey bob',        '2026-01-04 08:30:00.000000000+00:00', 1, '',      '', '', NULL, NULL, NULL, 0),
+    ('b3', '447700000002@s.whatsapp.net', '447700000002@s.whatsapp.net', 'catch up soon',  '2026-01-08 08:00:00.000000000+00:00', 0, '',      '', '', NULL, NULL, NULL, 0);
 
 -- Sample LID mapping (lid 99887766 -> phone 447700000002)
 INSERT INTO whatsmeow_lid_map (lid, pn) VALUES

@@ -1,6 +1,8 @@
 package store
 
 import (
+	"database/sql"
+
 	"context"
 	"encoding/json"
 	"fmt"
@@ -63,6 +65,14 @@ func (s *Store) ApplyEdit(ctx context.Context, chatJID, id string, author Author
 // ApplyCalendarEventEdit is ApplyEdit for an event: it also replaces the
 // cached event details.
 func (s *Store) ApplyCalendarEventEdit(ctx context.Context, chatJID, id string, author Author, content string, event CalendarEvent, editedAt time.Time) (bool, error) {
+	return s.applyCalendarEventEdit(ctx, s.db, chatJID, id, author, content, event, editedAt)
+}
+
+type editWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func (s *Store) applyCalendarEventEdit(ctx context.Context, db editWriter, chatJID, id string, author Author, content string, event CalendarEvent, editedAt time.Time) (bool, error) {
 	payload, err := json.Marshal(event)
 	if err != nil {
 		return false, fmt.Errorf("marshal event: %w", err)
@@ -86,7 +96,7 @@ func (s *Store) ApplyCalendarEventEdit(ctx context.Context, chatJID, id string, 
 	// alias does not prevent the other alias from receiving the same edit.
 	// History has whole-second precision. On a tie, keep the first revision
 	// unless a cancellation supersedes an active event.
-	res, err := s.db.ExecContext(ctx, `
+	res, err := db.ExecContext(ctx, `
 		WITH blocked AS MATERIALIZED (
 			SELECT EXISTS(SELECT 1 FROM messages WHERE `+target+` AND (
 				revoked_at IS NOT NULL OR edited_at > ? OR

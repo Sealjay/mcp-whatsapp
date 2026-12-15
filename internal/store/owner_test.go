@@ -40,3 +40,19 @@ func TestCheckAccountLegacyAdoptionAndReopen(t *testing.T) {
 		t.Fatalf("changing the recorded owner: got %v", err)
 	}
 }
+
+func TestAccountGuardIncludesReceiptsAndArchiveJobs(t *testing.T) {
+	for _, insert := range []string{`INSERT INTO message_reads VALUES('o','c','m',0,'s')`, `INSERT INTO media_archive_jobs(chat_jid,message_id,digest,locator,media_type,filename,size,batch) VALUES('c','m',X'01',X'02','image','f',1,0)`} {
+		s, err := Open(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(insert); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CheckAccount(t.Context(), "101@s.whatsapp.net", true, false); err == nil {
+			t.Error("unowned account data adopted")
+		}
+		s.Close()
+	}
+}

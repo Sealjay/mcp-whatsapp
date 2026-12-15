@@ -32,7 +32,7 @@ func openTestStore(t *testing.T) *Store {
 	// shared-cache in-memory databases.
 	db.SetMaxOpenConns(1)
 
-	if _, err := db.Exec(schema + labelsSchema); err != nil {
+	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		t.Fatalf("apply schema: %v", err)
 	}
