@@ -73,12 +73,6 @@ func (c *Client) DownloadWithMediaRetry(ctx context.Context, messageID, chatJID,
 }
 
 func (c *Client) download(ctx context.Context, messageID, chatJID, outputPath string, mediaRetry bool) DownloadResult {
-	return c.downloadCachedMedia(ctx, messageID, chatJID, outputPath, mediaRetry, nil)
-}
-
-// Archive jobs use the same plain download, with a persisted reservation and
-// a final privacy check before publishing the verified file.
-func (c *Client) downloadCachedMedia(ctx context.Context, messageID, chatJID, outputPath string, mediaRetry bool, archive *archiveDownload) DownloadResult {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 
@@ -95,25 +89,11 @@ func (c *Client) downloadCachedMedia(ctx context.Context, messageID, chatJID, ou
 	}
 
 	// Look up the cached media fields.
-	mediaType, filename, url, directPath, mediaKey, fileSHA256, fileEncSHA256, fileLength, err :=
-		c.store.GetMediaInfo(messageID, chatJID)
-	if errors.Is(err, store.ErrDeletedForMe) {
-		return DownloadResult{Success: false, Message: "media unavailable: " + err.Error()}
-	}
+	m, err := c.cachedAttachment(messageID, chatJID)
 	if err != nil {
-		return DownloadResult{
-			Success: false,
-			Message: fmt.Sprintf("failed to find message: %v", err),
-		}
+		return DownloadResult{Message: err.Error()}
 	}
-	if archive != nil {
-		if mediaType != archive.job.MediaType || filename != archive.job.Filename || fileLength != uint64(archive.job.Size) {
-			return archive.failure(store.ErrMediaArchiveIneligible)
-		}
-		if err := archive.check(ctx, c.store, fileSHA256, url, directPath); err != nil {
-			return archive.failure(err)
-		}
-	}
+	mediaType, filename, fileLength, fileSHA256 := m.kind, m.filename, m.size, m.digest
 	if mediaType == "" {
 		return DownloadResult{
 			Success: false,
@@ -159,113 +139,29 @@ func (c *Client) downloadCachedMedia(ctx context.Context, messageID, chatJID, ou
 
 	// Short-circuit if we already have the file in cache. If output_path is
 	// set, copy it there from the cache and return the output path instead.
-	stat := os.Stat
-	if archive != nil {
-		stat = os.Lstat
-	}
-	if info, statErr := stat(localPath); statErr == nil {
-		if archive != nil && !info.Mode().IsRegular() {
-			return archive.failure(store.ErrMediaArchiveIneligible)
-		}
+	if _, statErr := os.Stat(localPath); statErr == nil {
 		if err := validateCachedMedia(localPath, fileLength, fileSHA256); err == nil {
 			if err := c.refuseDeletedForMe(ctx, messageID, chatJID); err != nil {
 				return DownloadResult{Success: false, Message: "media unavailable: " + err.Error()}
 			}
 			return finalizeDownload(localPath, localPath, resolvedOutput, mediaType, filename)
 		} else {
-			if archive != nil {
-				return archive.failure(store.ErrMediaArchiveIneligible)
-			}
 			c.log.Warnf("Ignoring invalid cached media for message %s: %s", c.redactor.MsgID(messageID), c.redactor.Err(err))
 		}
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return DownloadResult{Success: false, Message: fmt.Sprintf("failed to inspect media cache: %v", statErr)}
 	}
 
-	if (url == "" && (mediaType != "sticker" || directPath == "")) || len(mediaKey) == 0 || len(fileSHA256) == 0 || len(fileEncSHA256) == 0 || fileLength == 0 {
-		return DownloadResult{Success: false, Message: "incomplete media information for download"}
-	}
-	if fileLength > maxMediaBytes {
-		return DownloadResult{Success: false, Message: fmt.Sprintf("media exceeds download limit of %d bytes", maxMediaBytes)}
-	}
-
-	if archive == nil {
-		c.log.Infof("Attempting to download media for message %s in chat %s...", c.redactor.MsgID(messageID), c.redactor.JID(chatJID))
-	}
-
-	var waMediaType whatsmeow.MediaType
-	switch mediaType {
-	case "image", "sticker":
-		waMediaType = whatsmeow.MediaImage
-	case "video":
-		waMediaType = whatsmeow.MediaVideo
-	case "audio":
-		waMediaType = whatsmeow.MediaAudio
-	case "document":
-		waMediaType = whatsmeow.MediaDocument
-	default:
-		return DownloadResult{Success: false, Message: fmt.Sprintf("unsupported media type: %s", mediaType)}
-	}
-
-	downloader := &MediaDownloader{
-		URL:           url,
-		DirectPath:    preferredDirectPath(directPath, url),
-		MediaKey:      mediaKey,
-		FileLength:    fileLength,
-		FileSHA256:    fileSHA256,
-		FileEncSHA256: fileEncSHA256,
-		MediaType:     waMediaType,
-	}
-
-	var stage *os.File
-	if archive == nil {
-		stage, err = os.CreateTemp(messageDir, ".download-*")
-	} else {
-		stage, err = os.OpenFile(archiveStagePath(c.store.Dir(), archive.job.ID), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
-	}
+	c.log.Infof("Attempting to download media for message %s in chat %s...", c.redactor.MsgID(messageID), c.redactor.JID(chatJID))
+	stage, err := os.CreateTemp(messageDir, ".download-*")
 	if err != nil {
-		return DownloadResult{Success: false, Message: fmt.Sprintf("failed to stage media: %v", err)}
+		return DownloadResult{Message: fmt.Sprintf("failed to stage media: %v", err)}
 	}
-	if archive == nil {
-		defer os.Remove(stage.Name())
-	}
+	defer os.Remove(stage.Name())
 	defer stage.Close()
-	err = c.fetchMedia(ctx, downloader, stage)
-	var retriedDirectPath string
-	if err != nil && mediaRetry && isExpiredMediaError(err) {
-		// The stored CDN path has expired (typical for history-synced
-		// messages) or the CDN dropped the file. Ask the phone to re-upload
-		// it, then try once more with the fresh path.
-		c.log.Infof("Media link for message %s no longer works (%s)", c.redactor.MsgID(messageID), c.redactor.Err(err))
-		newPath, retryErr := c.recoverMediaPath(ctx, messageID, chatJID, mediaKey)
-		if retryErr != nil {
-			return DownloadResult{Success: false, Message: fmt.Sprintf("failed to download media: %v; asking the phone to re-upload it failed: %v", err, retryErr)}
-		}
-		downloader.DirectPath = newPath
-		retriedDirectPath = newPath
-		err = c.fetchMedia(ctx, downloader, stage)
-	}
+	retriedDirectPath, err := c.stageVerifiedMedia(ctx, m, stage, mediaRetry)
 	if err != nil {
-		if archive != nil {
-			return archive.failure(err)
-		}
-		return DownloadResult{Success: false, Message: fmt.Sprintf("failed to download media: %v", err)}
-	}
-
-	if err := validateCachedMedia(stage.Name(), fileLength, fileSHA256); err != nil {
-		return DownloadResult{Success: false, Message: fmt.Sprintf("downloaded media failed validation: %v", err)}
-	}
-	if err := ctx.Err(); err != nil {
-		return DownloadResult{Success: false, Message: fmt.Sprintf("download media: %v", err)}
-	}
-	if err := stage.Close(); err != nil {
-		return DownloadResult{Success: false, Message: fmt.Sprintf("failed to close staged media: %v", err)}
-	}
-	if archive != nil {
-		if err := archive.publish(ctx, c, stage.Name(), localPath, url, directPath); err != nil {
-			return archive.failure(err)
-		}
-		return finalizeDownload(localPath, localPath, "", mediaType, filename)
+		return DownloadResult{Message: err.Error()}
 	}
 	if err := c.publishManualMedia(stage.Name(), localPath); err != nil {
 		return DownloadResult{Success: false, Message: fmt.Sprintf("failed to save media file: %v", err)}
@@ -298,10 +194,8 @@ func mediaCachePath(storeDir, chatJID, messageID, filename string) (string, erro
 }
 
 func (c *Client) publishManualMedia(stage, destination string) error {
-	if c.archive != nil {
-		c.archive.publishMu.Lock()
-		defer c.archive.publishMu.Unlock()
-	}
+	c.mediaPublishMu.Lock()
+	defer c.mediaPublishMu.Unlock()
 	return os.Rename(stage, destination)
 }
 
@@ -529,4 +423,84 @@ func extractDirectPathFromURL(url string) string {
 		return url
 	}
 	return "/" + parts[1]
+}
+
+// cachedAttachment is the observed identity and locator for one cache row.
+type cachedAttachment struct {
+	id, chat, kind, filename, url, path string
+	key, digest, encDigest              []byte
+	size                                uint64
+}
+
+func (c *Client) cachedAttachment(id, chat string) (cachedAttachment, error) {
+	m := cachedAttachment{id: id, chat: chat}
+	var err error
+	m.kind, m.filename, m.url, m.path, m.key, m.digest, m.encDigest, m.size, err = c.store.GetMediaInfo(id, chat)
+	if errors.Is(err, store.ErrDeletedForMe) {
+		return m, fmt.Errorf("media unavailable: %w", err)
+	}
+	if err != nil {
+		return m, fmt.Errorf("failed to find message: %w", err)
+	}
+	return m, nil
+}
+
+// stageVerifiedMedia does not publish files or change cache state. A successful
+// return leaves a closed, verified stage and (only for phone retries) a new locator.
+func (c *Client) stageVerifiedMedia(ctx context.Context, m cachedAttachment, stage *os.File, mediaRetry bool) (string, error) {
+	if (m.url == "" && (m.kind != "sticker" || m.path == "")) || len(m.key) == 0 || len(m.digest) == 0 || len(m.encDigest) == 0 || m.size == 0 {
+		return "", errors.New("incomplete media information for download")
+	}
+	if m.size > maxMediaBytes {
+		return "", fmt.Errorf("media exceeds download limit of %d bytes", maxMediaBytes)
+	}
+	var waMediaType whatsmeow.MediaType
+	switch m.kind {
+	case "image", "sticker":
+		waMediaType = whatsmeow.MediaImage
+	case "video":
+		waMediaType = whatsmeow.MediaVideo
+	case "audio":
+		waMediaType = whatsmeow.MediaAudio
+	case "document":
+		waMediaType = whatsmeow.MediaDocument
+	default:
+		return "", fmt.Errorf("unsupported media type: %s", m.kind)
+	}
+
+	downloader := &MediaDownloader{
+		URL:           m.url,
+		DirectPath:    preferredDirectPath(m.path, m.url),
+		MediaKey:      m.key,
+		FileLength:    m.size,
+		FileSHA256:    m.digest,
+		FileEncSHA256: m.encDigest,
+		MediaType:     waMediaType,
+	}
+
+	err := c.fetchMedia(ctx, downloader, stage)
+	var retriedDirectPath string
+	if err != nil && mediaRetry && isExpiredMediaError(err) {
+		// The stored CDN path has expired (typical for history-synced
+		// messages) or the CDN dropped the file. Ask the phone to re-upload
+		// it, then try once more with the fresh path.
+		c.log.Infof("Media link for message %s no longer works (%s)", c.redactor.MsgID(m.id), c.redactor.Err(err))
+		newPath, retryErr := c.recoverMediaPath(ctx, m.id, m.chat, m.key)
+		if retryErr != nil {
+			return "", fmt.Errorf("failed to download media: %v; asking the phone to re-upload it failed: %w", err, retryErr)
+		}
+		downloader.DirectPath = newPath
+		retriedDirectPath = newPath
+		err = c.fetchMedia(ctx, downloader, stage)
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to download media: %w", err)
+	}
+	if err := validateCachedMedia(stage.Name(), m.size, m.digest); err != nil {
+		return "", fmt.Errorf("downloaded media failed validation: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return retriedDirectPath, stage.Close()
 }

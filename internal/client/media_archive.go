@@ -258,7 +258,7 @@ func (c *Client) archiveOne(ctx context.Context, now time.Time, space int64) (sp
 	}
 
 	archive := archiveDownload{job: j}
-	result := c.downloadCachedMedia(ctx, j.MessageID, j.ChatJID, "", false, &archive)
+	downloadErr := archive.download(ctx, c)
 	spaceChange = -archive.released
 	if err := os.Remove(archiveStagePath(c.store.Dir(), j.ID)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return spaceChange + j.Size, true, fmt.Errorf("remove archive stage: %w", err)
@@ -271,13 +271,13 @@ func (c *Client) archiveOne(ctx context.Context, now time.Time, space int64) (sp
 	case archive.published:
 		state = "archived"
 		spaceChange += j.Size
-	case result.Success:
+	case downloadErr == nil:
 		state = "cached"
-	case errors.Is(archive.err, store.ErrMediaArchiveIneligible):
+	case errors.Is(downloadErr, store.ErrMediaArchiveIneligible):
 		state = "skipped"
-	case isExpiredMediaError(archive.err):
+	case isExpiredMediaError(downloadErr):
 		state = "expired"
-	case j.Attempts == 0 && transientArchiveError(archive.err):
+	case j.Attempts == 0 && transientArchiveError(downloadErr):
 		state, retryAt, attempts = "queued", time.Now().Add(archiveRetryDelay), 1
 	}
 	err = c.store.SetMediaArchiveState(ctx, j, state, retryAt, attempts)
@@ -353,14 +353,48 @@ func archiveStagePath(storeDir string, id int64) string {
 
 type archiveDownload struct {
 	job       store.MediaArchiveJob
-	err       error
 	published bool
 	released  int64
 }
 
-func (a *archiveDownload) failure(err error) DownloadResult {
-	a.err = err
-	return DownloadResult{Message: err.Error()}
+func (a *archiveDownload) download(ctx context.Context, c *Client) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	j := a.job
+	m, err := c.cachedAttachment(j.MessageID, j.ChatJID)
+	if err != nil {
+		return err
+	}
+	if m.kind != j.MediaType || m.filename != j.Filename || m.size != uint64(j.Size) {
+		return store.ErrMediaArchiveIneligible
+	}
+	if err := a.check(ctx, c.store, m.digest, m.url, m.path); err != nil {
+		return err
+	}
+	path, err := mediaCachePath(c.store.Dir(), j.ChatJID, j.MessageID, j.Filename)
+	if err != nil {
+		return err
+	}
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() || validateCachedMedia(path, m.size, m.digest) != nil {
+			return store.ErrMediaArchiveIneligible
+		}
+		return c.refuseDeletedForMe(ctx, j.MessageID, j.ChatJID)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	stage, err := os.OpenFile(archiveStagePath(c.store.Dir(), j.ID), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer stage.Close()
+	if _, err := c.stageVerifiedMedia(ctx, m, stage, false); err != nil {
+		return err
+	}
+	return a.publish(ctx, c, stage.Name(), path, m.url, m.path)
 }
 
 func (a *archiveDownload) check(ctx context.Context, s *store.Store, digest []byte, url, directPath string) error {
@@ -381,8 +415,8 @@ func (a *archiveDownload) check(ctx context.Context, s *store.Store, digest []by
 func (a *archiveDownload) publish(ctx context.Context, c *Client, stage, destination, url, directPath string) error {
 	c.archive.historyMu.Lock()
 	defer c.archive.historyMu.Unlock()
-	c.archive.publishMu.Lock()
-	defer c.archive.publishMu.Unlock()
+	c.mediaPublishMu.Lock()
+	defer c.mediaPublishMu.Unlock()
 
 	// An explicit request may have fetched it while we were in flight.
 	// Retain the file and leave it outside the archive quota.
