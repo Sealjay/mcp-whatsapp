@@ -101,18 +101,15 @@ func (c *Client) send(ctx context.Context, opts SendMediaOptions) SendResult {
 		return SendResult{Success: false, Message: err.Error()}
 	}
 
-	return c.sendPrepared(ctx, wa, recipientJID, opts, false)
+	return c.sendPrepared(ctx, wa, recipientJID, opts)
 }
 
 // sendPrepared is shared by direct sends and single-use transfer admissions.
 // Both paths charge the limiter before reaching here.
-func (c *Client) sendPrepared(ctx context.Context, wa *whatsmeow.Client, recipient types.JID, opts SendMediaOptions, transfer bool) SendResult {
+func (c *Client) sendPrepared(ctx context.Context, wa *whatsmeow.Client, recipient types.JID, opts SendMediaOptions) SendResult {
 	timer, err := c.disappearingTimer(ctx, wa, recipient)
 	if err != nil {
 		return SendResult{Message: err.Error()}
-	}
-	if transfer && (!c.validTransferSession(wa) || ctx.Err() != nil) {
-		return SendResult{Message: "WhatsApp session or upload no longer available"}
 	}
 	msg := &waProto.Message{}
 	if opts.AsSticker {
@@ -127,9 +124,6 @@ func (c *Client) sendPrepared(ctx context.Context, wa *whatsmeow.Client, recipie
 		msg.StickerMessage = sticker
 	} else if opts.MediaPath != "" {
 		if err := c.attachMedia(ctx, wa, msg, opts); err != nil {
-			if transfer {
-				return SendResult{Message: "Could not prepare or upload the attachment to WhatsApp"}
-			}
 			return SendResult{Message: err.Error()}
 		}
 	} else {
@@ -137,14 +131,11 @@ func (c *Client) sendPrepared(ctx context.Context, wa *whatsmeow.Client, recipie
 	}
 	applyDisappearingTimer(msg, timer)
 
-	return c.sendPayload(ctx, wa, recipient, opts, transfer, msg)
+	return c.sendPayload(ctx, wa, recipient, opts, msg)
 }
 
-func (c *Client) sendPayload(ctx context.Context, wa *whatsmeow.Client, recipient types.JID, opts SendMediaOptions, transfer bool, msg *waProto.Message) SendResult {
-	if transfer && (!c.validTransferSession(wa) || ctx.Err() != nil) {
-		return SendResult{Message: "WhatsApp session or upload no longer available"}
-	}
-	resp, err := c.sendWithSession(ctx, wa, recipient, msg)
+func (c *Client) sendPayload(ctx context.Context, wa *whatsmeow.Client, recipient types.JID, opts SendMediaOptions, msg *waProto.Message) SendResult {
+	resp, err := c.dispatchMessage(ctx, wa, recipient, msg)
 	if err != nil {
 		return SendResult{Message: "WhatsApp send outcome is unknown. Check the chat before trying again."}
 	}
@@ -212,23 +203,18 @@ func (c *Client) checkSendRate(ctx context.Context, recipientJID types.JID) erro
 	return nil
 }
 
-// sendMessage sends msg to `to` after checkSendRate admits it. Replies,
-// reactions, polls, poll votes, events and contact cards all send through it, so none
-// of them bypasses the limiter. send and inviteParticipant check the limiter
-// themselves before uploading media or building the invite, and the
-// history-sync request to our own phone is not a chat message.
-func (c *Client) sendMessage(ctx context.Context, to types.JID, msg *waProto.Message) (whatsmeow.SendResponse, error) {
-	return c.sendMessageWithSession(ctx, c.waClient(), to, msg)
-}
-
-func (c *Client) sendMessageWithSession(ctx context.Context, wa *whatsmeow.Client, to types.JID, msg *waProto.Message) (whatsmeow.SendResponse, error) {
+// dispatchNewMessage admits an already-built message. Media, previews, keyed sends
+// and transfer admissions charge before their preparation instead.
+func (c *Client) dispatchNewMessage(ctx context.Context, wa *whatsmeow.Client, to types.JID, msg *waProto.Message) (whatsmeow.SendResponse, error) {
 	if err := c.checkSendRate(ctx, to); err != nil {
 		return whatsmeow.SendResponse{}, err
 	}
-	return c.sendWithSession(ctx, wa, to, msg)
+	return c.dispatchMessage(ctx, wa, to, msg)
 }
 
-func (c *Client) sendWithSession(ctx context.Context, wa *whatsmeow.Client, to types.JID, msg *waProto.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+// dispatchMessage is the only chat-message wire call. It never retries. Peer history
+// requests are a separate protocol. Callers handle their own acknowledgement semantics.
+func (c *Client) dispatchMessage(ctx context.Context, wa *whatsmeow.Client, to types.JID, msg *waProto.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 	if c.waSend != nil {
 		return c.waSend(ctx, to, msg, extra...)
 	}

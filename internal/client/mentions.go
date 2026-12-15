@@ -43,7 +43,7 @@ func (c *Client) SendWithMentions(ctx context.Context, recipient, message string
 	opts := SendMediaOptions{Recipient: recipient, Caption: message, linkPreview: linkPreview}
 	msg := c.textMessage(ctx, opts, mentioned)
 	applyDisappearingTimer(msg, group.DisappearingTimer)
-	return c.sendPayload(ctx, wa, chat, opts, false, msg)
+	return c.sendPayload(ctx, wa, chat, opts, msg)
 }
 
 func parseMentionTargets(mentions []string) ([]types.JID, error) {

@@ -120,7 +120,7 @@ func (c *Client) SendWithClientMessageID(ctx context.Context, recipient, message
 		return refuse("WhatsApp session changed before send")
 	}
 
-	resp, err := c.sendWithSession(ctx, wa, chat, outgoing, whatsmeow.SendRequestExtra{ID: types.MessageID(reservedID)})
+	resp, err := c.dispatchMessage(ctx, wa, chat, outgoing, whatsmeow.SendRequestExtra{ID: types.MessageID(reservedID)})
 	if err != nil {
 		return unknownSendAttempt(reservedID)
 	}

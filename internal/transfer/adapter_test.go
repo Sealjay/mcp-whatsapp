@@ -314,8 +314,7 @@ func TestAdapterLinkCapacitySurvivesEitherRestart(t *testing.T) {
 	path := filepath.Join(root, "attachment.pdf")
 	wa := backendTestClient{media: port.PreparedTransferMedia{
 		Filename: "Original résumé.pdf", Size: 1,
-		Check: func(ctx context.Context) error { return ctx.Err() },
-		Open:  func(context.Context) (*os.File, error) { return os.Open(path) },
+		MediaFile: testFile(func(context.Context) (*os.File, error) { return os.Open(path) }),
 	}}
 	var privateHandler atomic.Value
 	privateHandler.Store(NewBackend(wa, testBackendToken, root, false))

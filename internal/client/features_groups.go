@@ -480,7 +480,7 @@ func (c *Client) inviteParticipant(ctx context.Context, out *ParticipantOutcome,
 		return
 	}
 	msg := buildGroupInviteMessage(chat, groupName, caption, req)
-	resp, err := c.waClient().SendMessage(ctx, to, msg)
+	resp, err := c.dispatchMessage(ctx, c.waClient(), to, msg)
 	if err != nil {
 		out.Status = statusInviteFailed
 		out.Error = fmt.Sprintf("send group invite: %v", err)

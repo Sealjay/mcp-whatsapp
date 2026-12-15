@@ -42,7 +42,7 @@ func (c *Client) SendPoll(ctx context.Context, recipient, question string, optio
 	msg := wa.BuildPollCreation(question, options, selectableCount)
 	applyDisappearingTimer(msg, timer)
 
-	resp, err := c.sendMessageWithSession(ctx, wa, recipientJID, msg)
+	resp, err := c.dispatchNewMessage(ctx, wa, recipientJID, msg)
 	if err != nil {
 		return SendResult{Success: false, Message: fmt.Sprintf("Error sending poll: %v", err)}
 	}
@@ -184,7 +184,7 @@ func (c *Client) SendPollVote(ctx context.Context, chatJID, pollMessageID string
 		return SendResult{Success: false, Message: fmt.Sprintf("Error building poll vote: %v", err)}
 	}
 
-	resp, err := c.sendMessage(ctx, chat, voteMsg)
+	resp, err := c.dispatchNewMessage(ctx, c.waClient(), chat, voteMsg)
 	if err != nil {
 		return SendResult{Success: false, Message: fmt.Sprintf("Error sending poll vote: %v", err)}
 	}
@@ -288,7 +288,7 @@ func (c *Client) SendContactCard(ctx context.Context, recipient, name, phone, vc
 	}
 	applyDisappearingTimer(msg, timer)
 
-	resp, err := c.sendMessageWithSession(ctx, wa, recipientJID, msg)
+	resp, err := c.dispatchNewMessage(ctx, wa, recipientJID, msg)
 	if err != nil {
 		return SendResult{Success: false, Message: fmt.Sprintf("Error sending contact card: %v", err)}
 	}

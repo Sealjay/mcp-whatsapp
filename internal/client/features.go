@@ -281,7 +281,7 @@ func (c *Client) SendReaction(ctx context.Context, chatJID, messageID, senderJID
 	wa := c.waClient()
 	owner := c.reactionOwner()
 	reaction := wa.BuildReaction(chat, sender, types.MessageID(messageID), emoji)
-	resp, err := c.sendMessageWithSession(ctx, wa, chat, reaction)
+	resp, err := c.dispatchNewMessage(ctx, wa, chat, reaction)
 	if err != nil {
 		return fmt.Errorf("send reaction: %w", err)
 	}
@@ -335,7 +335,7 @@ func (c *Client) SendReply(ctx context.Context, chatJID, targetMessageID, target
 	}
 	applyDisappearingTimer(msg, timer)
 
-	resp, err := c.sendMessageWithSession(ctx, wa, chat, msg)
+	resp, err := c.dispatchNewMessage(ctx, wa, chat, msg)
 	if err != nil {
 		return fmt.Errorf("send reply: %w", err)
 	}
@@ -361,7 +361,7 @@ func (c *Client) EditMessage(ctx context.Context, chatJID, messageID, newBody st
 		Conversation: proto.String(newBody),
 	}
 	edit := c.waClient().BuildEdit(chat, types.MessageID(messageID), newContent)
-	if _, err := c.waClient().SendMessage(ctx, chat, edit); err != nil {
+	if _, err := c.dispatchMessage(ctx, c.waClient(), chat, edit); err != nil {
 		return fmt.Errorf("send edit: %w", err)
 	}
 	c.recordOwnEdit(ctx, chat, messageID, newBody)
@@ -388,7 +388,7 @@ func (c *Client) DeleteMessage(ctx context.Context, chatJID, messageID, senderJI
 	}
 
 	revoke := c.waClient().BuildRevoke(chat, sender, types.MessageID(messageID))
-	if _, err := c.waClient().SendMessage(ctx, chat, revoke); err != nil {
+	if _, err := c.dispatchMessage(ctx, c.waClient(), chat, revoke); err != nil {
 		return &dispatchError{fmt.Errorf("send revoke: %w", err)}
 	}
 	c.recordOwnRevoke(ctx, chat, revoke.GetProtocolMessage().GetKey())

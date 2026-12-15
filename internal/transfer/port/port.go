@@ -16,13 +16,16 @@ var (
 type PreparedTransferMedia struct {
 	Filename string
 	Size     int64
-	Check    func(context.Context) error
-	Open     func(context.Context) (*os.File, error)
+	MediaFile
+}
+type MediaFile interface {
+	Check(context.Context) error
+	Open(context.Context) (*os.File, error)
 }
 
-type AdmittedTransferSend struct {
-	Valid func() bool
-	Send  func(context.Context, string) SendResult
+type AdmittedTransferSend interface {
+	Valid() bool
+	Send(context.Context, string) SendResult
 }
 
 type SendOptions struct {
