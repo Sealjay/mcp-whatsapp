@@ -52,22 +52,8 @@ func (c *Client) applyQuote(m *store.Message, raw *waProto.Message, chatJID stri
 // quoteContextInfo returns the ContextInfo of the message kinds the cache
 // stores: text, captioned or plain media, contact cards and polls.
 func quoteContextInfo(m *waProto.Message) *waProto.ContextInfo {
-	if m == nil {
-		return nil
-	}
-	for _, ci := range []*waProto.ContextInfo{
-		m.GetExtendedTextMessage().GetContextInfo(),
-		m.GetImageMessage().GetContextInfo(),
-		m.GetVideoMessage().GetContextInfo(),
-		m.GetAudioMessage().GetContextInfo(),
-		m.GetDocumentMessage().GetContextInfo(),
-		m.GetContactMessage().GetContextInfo(),
-		m.GetContactsArrayMessage().GetContextInfo(),
-		pollCreation(m).GetContextInfo(),
-	} {
-		if ci != nil {
-			return ci
-		}
+	if ptr := contextInfoPtr(m); ptr != nil {
+		return *ptr
 	}
 	return nil
 }

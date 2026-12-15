@@ -238,29 +238,8 @@ func applyDisappearingTimer(msg *waProto.Message, seconds uint32) {
 		msg.ExtendedTextMessage = &waProto.ExtendedTextMessage{Text: msg.Conversation}
 		msg.Conversation = nil
 	}
-	var ci **waProto.ContextInfo
-	switch {
-	case msg.ExtendedTextMessage != nil:
-		ci = &msg.ExtendedTextMessage.ContextInfo
-	case msg.StickerMessage != nil:
-		ci = &msg.StickerMessage.ContextInfo
-	case msg.ImageMessage != nil:
-		ci = &msg.ImageMessage.ContextInfo
-	case msg.VideoMessage != nil:
-		ci = &msg.VideoMessage.ContextInfo
-	case msg.AudioMessage != nil:
-		ci = &msg.AudioMessage.ContextInfo
-	case msg.DocumentMessage != nil:
-		ci = &msg.DocumentMessage.ContextInfo
-	case msg.EventMessage != nil:
-		ci = &msg.EventMessage.ContextInfo
-	case msg.ContactMessage != nil:
-		ci = &msg.ContactMessage.ContextInfo
-	case msg.PollCreationMessage != nil:
-		ci = &msg.PollCreationMessage.ContextInfo
-	case msg.PollCreationMessageV3 != nil:
-		ci = &msg.PollCreationMessageV3.ContextInfo
-	default:
+	ci := contextInfoPtr(msg)
+	if ci == nil {
 		return
 	}
 	if *ci == nil {
