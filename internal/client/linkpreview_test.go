@@ -132,7 +132,7 @@ func TestLinkPreview_RefusesPrivateAddress(t *testing.T) {
 	defer srv.Close()
 
 	_, err := newLinkPreviewer(security.IsPublicAddr).build(context.Background(), "look "+srv.URL+"/")
-	if !errors.Is(err, errLinkPreviewRefusedAddr) {
+	if !errors.Is(err, security.ErrAddressRefused) {
 		t.Fatalf("build against loopback: err = %v, want refused address", err)
 	}
 	if hits.Load() != 0 {

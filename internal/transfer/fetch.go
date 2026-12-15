@@ -32,15 +32,13 @@ type sourceFetcher struct {
 
 func newSourceFetcher(rawHosts string) (sourceFetcher, error) {
 	f := sourceFetcher{
-		hosts:    make(map[string]struct{}),
-		lookupIP: net.DefaultResolver.LookupNetIP,
-		transport: &http.Transport{
-			DialContext:            (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-			DisableKeepAlives:      true,
-			DisableCompression:     true,
-			MaxResponseHeaderBytes: 64 << 10,
-		},
+		hosts:     make(map[string]struct{}),
+		lookupIP:  net.DefaultResolver.LookupNetIP,
+		transport: security.NewSafeHTTPTransport(security.IsPublicAddr),
 	}
+	f.transport.DisableKeepAlives = true
+	f.transport.DisableCompression = true
+	f.transport.MaxResponseHeaderBytes = 64 << 10
 	if strings.TrimSpace(rawHosts) == "" {
 		return f, nil
 	}

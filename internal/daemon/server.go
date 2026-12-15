@@ -1,16 +1,15 @@
 package daemon
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/security"
+
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -80,7 +79,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("daemon.New: Driver required")
 	}
 	if cfg.PublicOrigin != "" {
-		scheme, authority := originAuthority(cfg.PublicOrigin)
+		scheme, authority := security.OriginAuthority(cfg.PublicOrigin)
 		if cfg.AuthToken == "" || scheme != "https" || authority == "" {
 			return nil, errors.New("WHATSAPP_MCP_PUBLIC_ORIGIN requires bearer authentication and a single HTTPS origin")
 		}
@@ -261,68 +260,20 @@ func requestLimitMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func originAuthority(raw string) (scheme, authority string) {
-	if strings.ContainsAny(raw, "?#%") {
-		return "", ""
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Path != "" || u.Host == "" {
-		return "", ""
-	}
-	defaultPort := "80"
-	switch u.Scheme {
-	case "https":
-		defaultPort = "443"
-	case "http":
-	default:
-		return "", ""
-	}
-	return u.Scheme, canonicalAuthority(u.Host, defaultPort)
-}
-
-func canonicalAuthority(raw, defaultPort string) string {
-	if raw == "" || strings.ContainsAny(raw, "/?#%,@ \\\r\n\t") {
-		return ""
-	}
-	host, port, err := net.SplitHostPort(raw)
-	if err != nil {
-		host, port = raw, defaultPort
-		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
-			host = host[1 : len(host)-1]
-			if ip, err := netip.ParseAddr(host); err != nil || !ip.Is6() {
-				return ""
-			}
-		} else if strings.ContainsAny(host, ":[]") {
-			return ""
-		}
-	}
-	if host == "" || strings.ContainsAny(host, "[]") {
-		return ""
-	}
-	number, err := strconv.ParseUint(port, 10, 16)
-	if err != nil || number == 0 {
-		return ""
-	}
-	if ip, err := netip.ParseAddr(host); err == nil {
-		host = ip.String()
-	}
-	return net.JoinHostPort(strings.ToLower(host), strconv.FormatUint(number, 10))
-}
-
 func authorityMiddleware(next http.Handler, bindHost, bindPort, publicOrigin string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authority := canonicalAuthority(r.Host, "80")
+		authority := security.CanonicalAuthority(r.Host, "80")
 		host, port, err := net.SplitHostPort(authority)
 		ip, _ := netip.ParseAddr(host)
 		explicitBind := host == strings.ToLower(bindHost) && !ip.IsUnspecified()
-		if err != nil || port != bindPort || !(host == "localhost" || ip.IsLoopback() || explicitBind) {
+		if err != nil || port != bindPort || !(security.IsLoopbackHost(host) || explicitBind) {
 			http.Error(w, "host not allowed", http.StatusForbidden)
 			return
 		}
 
 		origins := r.Header.Values("Origin")
 		if len(origins) != 0 {
-			scheme, origin := originAuthority(origins[0])
+			scheme, origin := security.OriginAuthority(origins[0])
 			local := scheme == "http" && origin == authority
 			proxied := scheme == "https" && publicOrigin != "" && origin == publicOrigin
 			if len(origins) != 1 || !(local || proxied) {
@@ -350,11 +301,9 @@ func authMiddleware(next http.Handler, token string) http.Handler {
 	if token == "" {
 		return next
 	}
-	expected := []byte("Bearer " + token)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if requiresAuth(r.URL.Path) {
-			got := r.Header.Get("Authorization")
-			if subtle.ConstantTimeCompare([]byte(got), expected) != 1 {
+			if !security.ValidBearer(r, token) {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="whatsapp-mcp"`)
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/security"
+
 	"context"
 	"errors"
 	"flag"
@@ -29,7 +31,7 @@ func runTransfer(args []string) int {
 	}
 	publicToken := os.Getenv("WHATSAPP_MCP_TRANSFER_TOKEN")
 	backendToken := os.Getenv("WHATSAPP_MCP_TRANSFER_BACKEND_TOKEN")
-	if !transfer.IsLoopbackLiteral(*addr) || *origin == "" {
+	if !security.IsLoopbackLiteral(*addr) || *origin == "" {
 		fmt.Fprintln(os.Stderr, "transfer: a literal loopback -addr and public HTTPS -origin are required")
 		return 2
 	}

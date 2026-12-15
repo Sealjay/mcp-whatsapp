@@ -20,7 +20,7 @@ func TestIsLoopbackAddr(t *testing.T) {
 	}
 	for addr, want := range cases {
 		t.Run(addr, func(t *testing.T) {
-			if got := isLoopbackAddr(addr); got != want {
+			if got := security.IsLoopbackBind(addr); got != want {
 				t.Fatalf("isLoopbackAddr(%q): want %v, got %v", addr, want, got)
 			}
 		})

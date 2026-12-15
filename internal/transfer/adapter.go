@@ -1,6 +1,8 @@
 package transfer
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/security"
+
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -84,17 +86,15 @@ func NewAdapter(cfg AdapterConfig) (http.Handler, error) {
 }
 
 func parseHTTPSOrigin(raw string) (*url.URL, error) {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
-		strings.ContainsAny(raw, "?#%") || (u.Path != "" && u.Path != "/") ||
-		strings.HasSuffix(u.Host, ":") {
+	// Configuration (unlike a browser Origin header) may have a trailing slash.
+	raw = strings.TrimSuffix(raw, "/")
+	scheme, authority := security.OriginAuthority(raw)
+	if scheme != "https" || authority == "" {
 		return nil, errors.New("transfer origin must be a single HTTPS origin")
 	}
-	if port := u.Port(); port != "" {
-		n, err := strconv.ParseUint(port, 10, 16)
-		if err != nil || n == 0 {
-			return nil, errors.New("transfer origin has an invalid port")
-		}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, err
 	}
 	u.Path = ""
 	return u, nil
@@ -106,7 +106,7 @@ func (a *adapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 
 	if r.URL.Path == "/mcp" && r.URL.RawPath == "" {
-		if !validBearer(r, a.publicToken) {
+		if !security.ValidBearer(r, a.publicToken) {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="whatsapp-transfer"`)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return

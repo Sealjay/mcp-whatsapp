@@ -8,6 +8,8 @@
 package transcribe
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/security"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -15,8 +17,8 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -72,10 +74,10 @@ func (c Config) endpoint() (string, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", fmt.Errorf("transcription: WHATSAPP_MCP_TRANSCRIBE_URL must be an http(s) URL, got %q", c.URL)
 	}
-	if !c.AllowRemote && !isLoopbackHost(u.Hostname()) {
+	if !c.AllowRemote && !security.IsLoopbackHost(u.Hostname()) {
 		return "", fmt.Errorf("transcription: refusing %q: audio would leave this machine; set WHATSAPP_MCP_TRANSCRIBE_ALLOW_REMOTE=1 to allow a non-loopback service", u.Hostname())
 	}
-	if u.Scheme != "https" && !isLoopbackHost(u.Hostname()) {
+	if u.Scheme != "https" && !security.IsLoopbackHost(u.Hostname()) {
 		return "", errors.New("transcription: non-loopback services require HTTPS to protect audio and credentials")
 	}
 	base := strings.TrimRight(u.String(), "/")
@@ -83,14 +85,6 @@ func (c Config) endpoint() (string, error) {
 		base = strings.TrimSuffix(base, "/v1") + "/v1/audio/transcriptions"
 	}
 	return base, nil
-}
-
-func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 // ErrNotConfigured is returned when no service URL is set.
@@ -178,11 +172,24 @@ func Transcribe(ctx context.Context, cfg Config, path, language string) (Result,
 		req.Header.Set("Authorization", "Bearer "+cfg.Token)
 	}
 
-	httpClient := &http.Client{
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	httpClient := transcriptionClient(req.URL, cfg.AllowRemote)
+	defer httpClient.CloseIdleConnections()
+	return sendRequest(httpClient, req)
+}
+
+func transcriptionClient(u *url.URL, allowRemote bool) *http.Client {
+	// An operator can opt into a private LAN transcription service over TLS.
+	// Even with that opt-in a URL declared local must actually dial loopback.
+	remote := allowRemote && u.Scheme == "https" && !security.IsLoopbackHost(u.Hostname())
+	return &http.Client{CheckRedirect: security.RejectRedirect, Transport: security.NewSafeHTTPTransport(func(ip netip.Addr) bool {
+		if remote {
+			return ip.IsPrivate() || security.IsPublicAddr(ip)
+		}
+		return ip.IsLoopback()
+	})}
+}
+
+func sendRequest(httpClient *http.Client, req *http.Request) (Result, error) {
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return Result{}, fmt.Errorf("transcription: request failed: %w", err)
