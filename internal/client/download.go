@@ -182,7 +182,7 @@ func (c *Client) downloadCachedMedia(ctx context.Context, messageID, chatJID, ou
 		return DownloadResult{Success: false, Message: fmt.Sprintf("failed to inspect media cache: %v", statErr)}
 	}
 
-	if url == "" || len(mediaKey) == 0 || len(fileSHA256) == 0 || len(fileEncSHA256) == 0 || fileLength == 0 {
+	if (url == "" && (mediaType != "sticker" || directPath == "")) || len(mediaKey) == 0 || len(fileSHA256) == 0 || len(fileEncSHA256) == 0 || fileLength == 0 {
 		return DownloadResult{Success: false, Message: "incomplete media information for download"}
 	}
 	if fileLength > maxMediaBytes {
@@ -195,7 +195,7 @@ func (c *Client) downloadCachedMedia(ctx context.Context, messageID, chatJID, ou
 
 	var waMediaType whatsmeow.MediaType
 	switch mediaType {
-	case "image":
+	case "image", "sticker":
 		waMediaType = whatsmeow.MediaImage
 	case "video":
 		waMediaType = whatsmeow.MediaVideo
