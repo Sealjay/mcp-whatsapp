@@ -81,7 +81,7 @@ func (r *pairRun) waitReady(ctx context.Context, timeout time.Duration) error {
 // logout, and on demand (from /pair and /pair/code) once the previous
 // session expired. At most one session is live at a time.
 type pairFlow struct {
-	driver      pairDriver
+	driver      Driver
 	cache       *PairCache
 	clock       clock
 	minInterval time.Duration
@@ -95,7 +95,7 @@ type pairFlow struct {
 	lastStart time.Time
 }
 
-func newPairFlow(driver pairDriver, cache *PairCache) *pairFlow {
+func newPairFlow(driver Driver, cache *PairCache) *pairFlow {
 	return &pairFlow{
 		driver:      driver,
 		cache:       cache,
@@ -212,3 +212,6 @@ func (f *pairFlow) end(run *pairRun) {
 	f.mu.Unlock()
 	run.markEnded()
 }
+
+func (f *pairFlow) reset()     { f.cache.Reset() }
+func (f *pairFlow) setPaired() { f.cache.SetPaired() }

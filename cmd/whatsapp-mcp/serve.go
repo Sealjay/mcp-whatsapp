@@ -5,14 +5,12 @@ import (
 
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"syscall"
 
 	"github.com/sealjay/mcp-whatsapp/internal/client"
@@ -24,106 +22,9 @@ import (
 )
 
 func runServe(storeDir string, redactor *security.Redactor, args []string) int {
-	var (
-		addr          string
-		allowRemote   bool
-		readOnly      bool
-		labelsEnabled bool
-		linkPreviews  bool
-	)
-	if value := os.Getenv("WHATSAPP_MCP_READ_ONLY"); value != "" {
-		var err error
-		readOnly, err = strconv.ParseBool(value)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "WHATSAPP_MCP_READ_ONLY must be a boolean (for example, 1 or 0)")
-			return 2
-		}
-	}
-	if value := os.Getenv("WHATSAPP_MCP_LABELS"); value != "" {
-		var err error
-		labelsEnabled, err = strconv.ParseBool(value)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "WHATSAPP_MCP_LABELS must be a boolean (for example, 1 or 0)")
-			return 2
-		}
-	}
-	if value := os.Getenv("WHATSAPP_MCP_LINK_PREVIEWS"); value != "" {
-		var err error
-		linkPreviews, err = strconv.ParseBool(value)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "WHATSAPP_MCP_LINK_PREVIEWS must be a boolean (for example, 1 or 0)")
-			return 2
-		}
-	}
-	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	transferAddr := fs.String("transfer-addr", "", "enable a private transfer listener at this literal loopback address")
-	fs.StringVar(&addr, "addr", "", "HTTP bind address (default: 127.0.0.1:8765, env WHATSAPP_MCP_ADDR)")
-	fs.BoolVar(&allowRemote, "allow-remote", false, "allow binding to a non-loopback address")
-	fullHistoryFlag := registerFullHistory(fs)
-	archiveTypes := fs.String("archive-media", "", "archive selected incoming media: image,audio,video,document (default: off)")
-	archiveFileLimit := fs.Int64("archive-file-limit", client.DefaultArchiveFileLimit, "maximum archived file size in bytes")
-	archiveBudget := fs.Int64("archive-budget", client.DefaultArchiveBudget, "total archive budget in bytes")
-	fs.BoolVar(&readOnly, "read-only", readOnly, "exclude tools that send or mutate WhatsApp (env WHATSAPP_MCP_READ_ONLY)")
-	fs.BoolVar(&labelsEnabled, "enable-labels", labelsEnabled, "enable WhatsApp Business label sync and tools (env WHATSAPP_MCP_LABELS)")
-	allowedChatsRaw := fs.String("allowed-chats", os.Getenv("WHATSAPP_MCP_ALLOWED_CHATS"), "restrict all tools to these chats: comma-separated phone numbers, JIDs, LIDs or group JIDs (env WHATSAPP_MCP_ALLOWED_CHATS)")
-	fs.BoolVar(&linkPreviews, "enable-link-previews", linkPreviews, "fetch a link preview for sent text that contains a URL (env WHATSAPP_MCP_LINK_PREVIEWS)")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	allowedChats, err := mcpsrv.ParseChatAllowlist(*allowedChatsRaw)
+	cfg, err := parseServeConfig(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "-allowed-chats: %v\n", err)
-		return 2
-	}
-	_, allowlistConfigured := os.LookupEnv("WHATSAPP_MCP_ALLOWED_CHATS")
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "allowed-chats" {
-			allowlistConfigured = true
-		}
-	})
-	if allowlistConfigured && len(allowedChats) == 0 {
-		fmt.Fprintln(os.Stderr, "-allowed-chats must contain at least one chat")
-		return 2
-	}
-	if len(allowedChats) > 0 && *transferAddr != "" {
-		fmt.Fprintln(os.Stderr, "-allowed-chats cannot be combined with -transfer-addr: the transfer listener is not restricted to the allowlist")
-		return 2
-	}
-	fullHistory, fullHistoryErr := resolveFullHistory(fs, *fullHistoryFlag, os.Getenv)
-	if fullHistoryErr != nil {
-		fmt.Fprintf(os.Stderr, "serve: %v\n", fullHistoryErr)
-		return 2
-	}
-
-	archiveCfg, err := client.ParseMediaArchiveConfig(*archiveTypes, *archiveFileLimit, *archiveBudget)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "serve: %v\n", err)
-		return 2
-	}
-
-	addr = resolveAddr(addr)
-	if !allowRemote && !security.IsLoopbackBind(addr) {
-		fmt.Fprintf(os.Stderr, "refusing to bind to non-loopback address %q; pass -allow-remote if you mean it\n", addr)
-		return 2
-	}
-
-	// When binding to a non-loopback address we require a shared bearer
-	// token. Loopback-only operation intentionally keeps no token so local
-	// editors and curl can hit the daemon without extra setup.
-	var authToken string
-	if allowRemote {
-		authToken = os.Getenv("WHATSAPP_MCP_TOKEN")
-		if authToken == "" {
-			fmt.Fprintln(os.Stderr, "-allow-remote requires WHATSAPP_MCP_TOKEN to be set in the environment")
-			return 2
-		}
-	}
-
-	transferToken := os.Getenv("WHATSAPP_MCP_TRANSFER_BACKEND_TOKEN")
-	if *transferAddr != "" && (!security.IsLoopbackLiteral(*transferAddr) || transferToken == "" ||
-		transferToken == authToken || transferToken == os.Getenv("WHATSAPP_MCP_TRANSFER_TOKEN")) {
-		fmt.Fprintln(os.Stderr, "serve: -transfer-addr requires a literal loopback address and a distinct WHATSAPP_MCP_TRANSFER_BACKEND_TOKEN")
+		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
 
@@ -142,7 +43,7 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 		fmt.Fprintf(os.Stderr, "resolve store dir: %v\n", err)
 		return 1
 	}
-	allowedMediaRoot := os.Getenv("WHATSAPP_MCP_MEDIA_ROOT")
+	allowedMediaRoot := cfg.mediaRoot
 	if allowedMediaRoot == "" {
 		allowedMediaRoot = filepath.Join(absStore, "uploads")
 	}
@@ -168,16 +69,16 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 		Logger:              client.NewStderrLogger("Client", "INFO", false),
 		AllowedMediaRoot:    allowedMediaRoot,
 		Redactor:            redactor,
-		LabelsEnabled:       labelsEnabled,
-		FullHistory:         fullHistory,
-		LinkPreviewsEnabled: linkPreviews,
+		LabelsEnabled:       cfg.labelsEnabled,
+		FullHistory:         cfg.fullHistory,
+		LinkPreviewsEnabled: cfg.linkPreviews,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "init client: %v\n", err)
 		return 1
 	}
 
-	stopArchive, err := c.StartMediaArchive(ctx, archiveCfg)
+	stopArchive, err := c.StartMediaArchive(ctx, cfg.archiveCfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "media archive: %v\n", err)
 		return 1
@@ -186,55 +87,48 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 
 	drv := newProductionDriver(c)
 
-	// The daemon owns the pair cache, so build it first, then hand the cache
-	// to the MCP server (so pairing_status can surface the live QR), then
-	// mount the MCP HTTP handler back onto the daemon.
 	d, err := daemon.New(daemon.Config{
-		Addr:           addr,
-		Driver:         drv,
-		AuthToken:      authToken,
-		PublicOrigin:   os.Getenv("WHATSAPP_MCP_PUBLIC_ORIGIN"),
-		DisablePairing: len(allowedChats) > 0,
+		Addr:   cfg.addr,
+		Driver: drv, MCPHandler: func(state daemon.PairState) http.Handler {
+			return mcpsrv.NewServerWithOptions(c, state, mcpsrv.Options{ReadOnly: cfg.readOnly, LabelsEnabled: cfg.labelsEnabled, AllowedChats: cfg.allowedChats}).HTTPHandler()
+		},
+		AuthToken:      cfg.authToken,
+		PublicOrigin:   cfg.publicOrigin,
+		DisablePairing: len(cfg.allowedChats) > 0,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "daemon.New: %v\n", err)
 		return 1
 	}
 
-	mcpServer := mcpsrv.NewServerWithOptions(c, d.Cache(), mcpsrv.Options{
-		ReadOnly:      readOnly,
-		LabelsEnabled: labelsEnabled,
-		AllowedChats:  allowedChats,
-	})
-	if readOnly && len(allowedChats) == 0 {
+	if cfg.readOnly && len(cfg.allowedChats) == 0 {
 		fmt.Fprintln(os.Stderr, "read-only mode: WhatsApp mutation tools are disabled; /pair remains available to the operator")
 	}
-	if len(allowedChats) > 0 {
-		fmt.Fprintf(os.Stderr, "chat allowlist: tools are restricted to %d chat(s); account-wide tools are disabled\n", len(allowedChats))
+	if len(cfg.allowedChats) > 0 {
+		fmt.Fprintf(os.Stderr, "chat allowlist: tools are restricted to %d chat(s); account-wide tools are disabled\n", len(cfg.allowedChats))
 	}
-	if labelsEnabled {
+	if cfg.labelsEnabled {
 		fmt.Fprintln(os.Stderr, "WhatsApp Business label sync and tools are enabled")
 	}
-	if linkPreviews {
+	if cfg.linkPreviews {
 		fmt.Fprintln(os.Stderr, "Link previews are enabled: send_message fetches the first URL in its text")
 	}
-	d.SetMCPMount(mcpServer.AttachHTTP)
 
 	var transferErr <-chan error
-	if *transferAddr != "" {
+	if cfg.transferAddr != "" {
 		staging, err := transfer.PrepareUploadStaging(allowedMediaRoot, absStore)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "private transfer staging: %v\n", err)
 			return 1
 		}
-		ln, err := net.Listen("tcp", *transferAddr)
+		ln, err := net.Listen("tcp", cfg.transferAddr)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "private transfer listener: %v\n", err)
 			return 1
 		}
 		done := make(chan error, 1)
 		transferErr = done
-		handler := transfer.NewBackend(c, transferToken, staging, !readOnly)
+		handler := transfer.NewBackend(c, cfg.transferToken, staging, !cfg.readOnly)
 		go func() {
 			err := runTransferHTTP(ctx, ln, handler)
 			if err != nil {
@@ -245,13 +139,13 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 		fmt.Fprintf(os.Stderr, "private transfer listener on http://%s\n", ln.Addr())
 	}
 
-	if len(allowedChats) > 0 {
-		fmt.Fprintf(os.Stderr, "whatsapp-mcp listening on http://%s (MCP at /mcp; pairing disabled)\n", addr)
+	if len(cfg.allowedChats) > 0 {
+		fmt.Fprintf(os.Stderr, "whatsapp-mcp listening on http://%s (MCP at /mcp; pairing disabled)\n", cfg.addr)
 	} else {
-		fmt.Fprintf(os.Stderr, "whatsapp-mcp listening on http://%s (MCP at /mcp, pairing at /pair)\n", addr)
+		fmt.Fprintf(os.Stderr, "whatsapp-mcp listening on http://%s (MCP at /mcp, pairing at /pair)\n", cfg.addr)
 	}
-	if len(allowedChats) == 0 && !c.IsLoggedIn() {
-		fmt.Fprintf(os.Stderr, "unpaired: open http://%s/pair to scan QR\n", addr)
+	if len(cfg.allowedChats) == 0 && !c.IsLoggedIn() {
+		fmt.Fprintf(os.Stderr, "unpaired: open http://%s/pair to scan QR\n", cfg.addr)
 	}
 	runErr := d.Run(ctx)
 	cancel()
