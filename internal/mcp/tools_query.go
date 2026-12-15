@@ -360,7 +360,7 @@ func (s *Server) registerIsOnWhatsApp() {
 
 func (s *Server) registerGetStatus() {
 	tool := mcp.NewTool("get_status",
-		mcp.WithDescription("Report the WhatsApp connection state and its transition time, paired account, and read-only mode. Read-only with no side effects; use when other tools fail with auth or connection errors. Returns `{connected, paired, connection_state, connection_state_since, read_only, own_jid?, own_phone?, hint?}`; `hint` gives the pairing UI when unpaired. In allowed-chats mode, account identifiers and pairing hints are omitted."),
+		mcp.WithDescription("Check the WhatsApp connection and read-only mode without retrieving a pairing QR or changing the account. Use pairing_status only for authorised setup. Returns JSON with `connected`, `paired`, `connection_state`, `connection_state_since` and `read_only`; outside allowed-chats mode it can also include `own_jid` and `own_phone` when paired, or a `hint` when unpaired."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),
@@ -401,7 +401,7 @@ func (s *Server) registerGetStatus() {
 // keeping the awaiting_qr / error envelopes free of any whatsmeow dependency.
 func (s *Server) registerPairingStatus() {
 	tool := mcp.NewTool("pairing_status",
-		mcp.WithDescription("Report the WhatsApp device-pairing state as a structured `setup_state` envelope for programmatic supervisors that surface the linking QR to their own clients (e.g. a polling daemon). Read-only; treat the QR as a secret and use get_status for diagnostics without a QR. Returns a JSON object `{type:\"setup_state\", state, …}` where `state` is `ready` (paired and connected; adds own_jid/own_phone), `awaiting_qr` (unpaired; adds qr_payload when a pairing code is cached, or expired=true when the last pairing session expired and a new one starts once /pair is opened or a pairing code is requested), or `error` (cache unavailable or paired but disconnected; check get_status before retrying)."),
+		mcp.WithDescription("Read the device setup state for an authorised pairing client; use get_status for connection problems. This does not change the account, but the response can contain a secret linking QR. Returns JSON with `type: setup_state` and `state`: `ready` (account details), `awaiting_qr` (a cached `qr_payload` or `expired` when applicable) or `error` (setup unavailable or paired but disconnected)."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),

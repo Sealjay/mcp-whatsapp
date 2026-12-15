@@ -182,7 +182,7 @@ type setGroupNameArgs struct {
 
 func (s *Server) registerSetGroupName() {
 	tool := mcp.NewTool("set_group_name",
-		mcp.WithDescription("Change a group's display name (its `subject`); members see a system message naming the new subject. Reversible by calling again with the previous name. Prerequisite: admin (or non-locked group). Returns the plain-text string `Group <chat_jid> renamed to \"<name>\"`."),
+		mcp.WithDescription("Rename a group; use set_group_topic to change the description instead. Members see the new name and you can restore the old one; only admins can rename a locked group. Returns `Group <chat_jid> renamed to \"<name>\"`."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
 		mcp.WithString("name", mcp.Required(), mcp.Description("new group subject (display name)")),
 		mcp.WithReadOnlyHintAnnotation(false),
@@ -205,15 +205,15 @@ func (s *Server) registerSetGroupName() {
 }
 
 type setGroupTopicArgs struct {
-	ChatJID string `json:"chat_jid"`
-	Topic   string `json:"topic"`
+	ChatJID string  `json:"chat_jid"`
+	Topic   *string `json:"topic"`
 }
 
 func (s *Server) registerSetGroupTopic() {
 	tool := mcp.NewTool("set_group_topic",
-		mcp.WithDescription("Change a group's description/topic; members see a system message indicating the description was updated. Reversible by calling again with the previous text or with an empty string to clear. Prerequisite: admin (or non-locked group). Returns the plain-text string `Group <chat_jid> topic updated`."),
+		mcp.WithDescription("Change a group's description, or pass an empty string to clear it; use set_group_name to rename the group. Members see the change and you can restore the previous text; only admins can edit a locked group. Returns `Group <chat_jid> topic updated`."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
-		mcp.WithString("topic", mcp.Description("new topic/description text; pass an empty string to clear the topic")),
+		mcp.WithString("topic", mcp.Required(), mcp.Description("new group description; pass an empty string to clear it")),
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),
@@ -223,7 +223,10 @@ func (s *Server) registerSetGroupTopic() {
 		if r := requireNonEmpty("chat_jid", a.ChatJID); r != nil {
 			return r, nil
 		}
-		if err := s.client.SetGroupTopic(ctx, a.ChatJID, a.Topic); err != nil {
+		if a.Topic == nil {
+			return mcp.NewToolResultError("topic is required"), nil
+		}
+		if err := s.client.SetGroupTopic(ctx, a.ChatJID, *a.Topic); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return mcp.NewToolResultText(fmt.Sprintf("Group %s topic updated", a.ChatJID)), nil
@@ -232,12 +235,12 @@ func (s *Server) registerSetGroupTopic() {
 
 type setGroupAnnounceArgs struct {
 	ChatJID      string `json:"chat_jid"`
-	AnnounceOnly bool   `json:"announce_only"`
+	AnnounceOnly *bool  `json:"announce_only"`
 }
 
 func (s *Server) registerSetGroupAnnounce() {
 	tool := mcp.NewTool("set_group_announce",
-		mcp.WithDescription("Toggle announce-only mode on a group; when enabled, non-admin send attempts are rejected by WhatsApp servers and members see a system message about the change. Reversible by calling again with the inverse value. Prerequisite: admin. See set_group_locked for restricting metadata edits. Returns the plain-text string `Group <chat_jid> announce_only=<bool>`."),
+		mcp.WithDescription("Only group admins can change who can post; use set_group_locked to control who can edit group details. Members see the change and you can reverse it by passing the opposite value. Returns `Group <chat_jid> announce_only=<bool>`."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
 		mcp.WithBoolean("announce_only", mcp.Required(), mcp.Description("true to lock posting to admins only, false to allow all members to post")),
 		mcp.WithReadOnlyHintAnnotation(false),
@@ -249,21 +252,24 @@ func (s *Server) registerSetGroupAnnounce() {
 		if r := requireNonEmpty("chat_jid", a.ChatJID); r != nil {
 			return r, nil
 		}
-		if err := s.client.SetGroupAnnounce(ctx, a.ChatJID, a.AnnounceOnly); err != nil {
+		if a.AnnounceOnly == nil {
+			return mcp.NewToolResultError("announce_only is required"), nil
+		}
+		if err := s.client.SetGroupAnnounce(ctx, a.ChatJID, *a.AnnounceOnly); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		return mcp.NewToolResultText(fmt.Sprintf("Group %s announce_only=%t", a.ChatJID, a.AnnounceOnly)), nil
+		return mcp.NewToolResultText(fmt.Sprintf("Group %s announce_only=%t", a.ChatJID, *a.AnnounceOnly)), nil
 	}))
 }
 
 type setGroupLockedArgs struct {
 	ChatJID string `json:"chat_jid"`
-	Locked  bool   `json:"locked"`
+	Locked  *bool  `json:"locked"`
 }
 
 func (s *Server) registerSetGroupLocked() {
 	tool := mcp.NewTool("set_group_locked",
-		mcp.WithDescription("Toggle locked mode on a group; when enabled, only admins can change name/topic/icon and members see a system message about the change. Reversible by calling again with the inverse value. Prerequisite: admin. See set_group_announce for restricting who can post. Returns the plain-text string `Group <chat_jid> locked=<bool>`."),
+		mcp.WithDescription("Only group admins can change who can edit the group’s name, description and icon; use set_group_announce to control who can post. Members see the change and you can reverse it by passing the opposite value. Returns `Group <chat_jid> locked=<bool>`."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
 		mcp.WithBoolean("locked", mcp.Required(), mcp.Description("true to restrict subject/topic/icon edits to admins, false to allow all members")),
 		mcp.WithReadOnlyHintAnnotation(false),
@@ -275,10 +281,13 @@ func (s *Server) registerSetGroupLocked() {
 		if r := requireNonEmpty("chat_jid", a.ChatJID); r != nil {
 			return r, nil
 		}
-		if err := s.client.SetGroupLocked(ctx, a.ChatJID, a.Locked); err != nil {
+		if a.Locked == nil {
+			return mcp.NewToolResultError("locked is required"), nil
+		}
+		if err := s.client.SetGroupLocked(ctx, a.ChatJID, *a.Locked); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		return mcp.NewToolResultText(fmt.Sprintf("Group %s locked=%t", a.ChatJID, a.Locked)), nil
+		return mcp.NewToolResultText(fmt.Sprintf("Group %s locked=%t", a.ChatJID, *a.Locked)), nil
 	}))
 }
 
