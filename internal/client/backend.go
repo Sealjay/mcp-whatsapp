@@ -1,6 +1,9 @@
 package client
 
 import (
+	"sync"
+	"time"
+
 	"context"
 	"errors"
 	"go.mau.fi/whatsmeow"
@@ -12,7 +15,18 @@ import (
 
 // waBackend contains session-bound I/O used by send, media and app-state
 // workflows. Every instance belongs to exactly one SDK client.
+type sessionBinding struct {
+	// wa can change at pairing handoff; read it through waClient.
+	// waMu guards wa, handlerID and handlerInstalled.
+	wa               *whatsmeow.Client
+	waMu             sync.RWMutex
+	backend          waBackend // belongs to wa; swapped with it under waMu
+	handlerID        uint32
+	handlerInstalled bool
+}
+
 type waBackend interface {
+	MarkRead(context.Context, []types.MessageID, time.Time, types.JID, types.JID, ...types.ReceiptType) error
 	IsConnected() bool
 	GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error)
 	SendMessage(ctx context.Context, to types.JID, msg *waProto.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
@@ -53,7 +67,7 @@ func (b sdkBackend) appStateReady(ctx context.Context) error {
 	}
 	return nil
 }
-func (c *Client) api() waBackend {
+func (c *sessionBinding) api() waBackend {
 	c.waMu.RLock()
 	defer c.waMu.RUnlock()
 	if c.backend != nil {
@@ -63,7 +77,7 @@ func (c *Client) api() waBackend {
 }
 
 // Never select the new session's backend for work admitted on the old one.
-func (c *Client) apiFor(wa *whatsmeow.Client) waBackend {
+func (c *sessionBinding) apiFor(wa *whatsmeow.Client) waBackend {
 	c.waMu.RLock()
 	defer c.waMu.RUnlock()
 	if c.wa == wa && c.backend != nil {

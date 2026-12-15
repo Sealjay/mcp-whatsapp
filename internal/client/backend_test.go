@@ -1,6 +1,8 @@
 package client
 
 import (
+	"time"
+
 	"context"
 	"fmt"
 	"go.mau.fi/whatsmeow"
@@ -12,6 +14,7 @@ import (
 
 // Test-only overrides: production never dispatches through individual hooks.
 type fakeBackend struct {
+	markRead func() error
 	sdkBackend
 	isConnected    func() bool
 	groupInfo      func(ctx context.Context, jid types.JID) (*types.GroupInfo, error)
@@ -105,4 +108,11 @@ func (f *fakeBackend) SendAppState(ctx context.Context, patch appstate.PatchInfo
 		return f.sendAppState(ctx, patch)
 	}
 	return f.sdkBackend.SendAppState(ctx, patch)
+}
+
+func (f *fakeBackend) MarkRead(ctx context.Context, ids []types.MessageID, at time.Time, chat, sender types.JID, extra ...types.ReceiptType) error {
+	if f.markRead != nil {
+		return f.markRead()
+	}
+	return f.sdkBackend.MarkRead(ctx, ids, at, chat, sender, extra...)
 }

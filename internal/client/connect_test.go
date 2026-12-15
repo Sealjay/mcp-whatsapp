@@ -16,8 +16,8 @@ func newUnpairedClient() *Client {
 	device := &wmstore.Device{}
 	wa := whatsmeow.NewClient(device, NewStderrLogger("test", "ERROR", false))
 	return &Client{
-		wa:  wa,
-		log: NewStderrLogger("test", "ERROR", false),
+		sessionBinding: sessionBinding{wa: wa},
+		log:            NewStderrLogger("test", "ERROR", false),
 	}
 }
 
