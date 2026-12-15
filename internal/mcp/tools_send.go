@@ -27,9 +27,10 @@ func (s *Server) registerSendTools() {
 // -- send_message -----------------------------------------------------------
 
 type sendMessageArgs struct {
-	Recipient    string `json:"recipient"`
-	Message      string `json:"message"`
-	MarkChatRead bool   `json:"mark_chat_read,omitempty"`
+	Recipient    string   `json:"recipient"`
+	Message      string   `json:"message"`
+	Mentions     []string `json:"mentions,omitempty"`
+	MarkChatRead bool     `json:"mark_chat_read,omitempty"`
 }
 
 func (s *Server) registerSendMessage() {
@@ -37,6 +38,7 @@ func (s *Server) registerSendMessage() {
 		mcp.WithDescription("Send a new WhatsApp text message to a person or group; recipients see it as a fresh message from the paired account and the row is also stored in the local cache. Reversible via delete_message (revoke) or edit_message (correct text); to quote a previous message use send_reply, for emoji acknowledgement use send_reaction. Returns a JSON object `{Success, Message, ID}` where `ID` is the WhatsApp message ID on success."),
 		mcp.WithString("recipient", mcp.Required(), mcp.Description(recipientDesc)),
 		mcp.WithString("message", mcp.Required(), mcp.Description("message body text")),
+		mcp.WithArray("mentions", mcp.Items(map[string]any{"type": "string"}), mcp.Description("group-only mentions as full non-device participant JIDs (`<digits>@s.whatsapp.net` or `<digits>@lid`), each member at most once, with a standalone `@<digits>` token using the group's addressing mode in the message; defaults to no mentions")),
 		mcp.WithBoolean("mark_chat_read", mcp.DefaultBool(false), mcp.Description("if true, also ack recent incoming messages in the chat to clear the unread badge (defaults to false)")),
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(false),
@@ -48,7 +50,7 @@ func (s *Server) registerSendMessage() {
 			return mcp.NewToolResultError("recipient must be provided"), nil
 		}
 		ctx = withRateLimitOverride(ctx, req)
-		r := s.client.Send(ctx, a.Recipient, a.Message)
+		r := s.client.SendWithMentions(ctx, a.Recipient, a.Message, a.Mentions)
 		s.maybeMarkChatRead(ctx, r, a.Recipient, a.MarkChatRead)
 		return resultJSON(r)
 	}))

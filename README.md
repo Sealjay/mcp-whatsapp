@@ -183,12 +183,24 @@ For `recipient`, use phone digits without a leading `+`, spaces or punctuation, 
 
 | Tool | Purpose |
 |---|---|
-| `send_message` | Send a text message to a phone number or JID |
+| `send_message` | Send a text message to a phone number or JID, with optional group mentions |
 | `send_file` | Send image/video/document/raw audio, or send a static WebP sticker with `as_sticker: true`. `view_once: true` applies to image/video/audio |
 | `send_audio_message` | Send a voice note (auto-converts via ffmpeg if not `.ogg` Opus); supports `view_once: bool` |
 | `send_poll` | Send a poll with a question and 2+ options; `selectable_count` controls how many options a voter may pick. Generates the 32-byte `MessageSecret` required for votes to decrypt |
 | `send_poll_vote` | Cast a vote on a previously-seen poll; `options` must match option names exactly |
 | `send_contact_card` | Send a contact card; synthesises a vCard 3.0 from `name` + `phone`, or pass a raw `vcard` to skip synthesis. Incoming contact cards are stored as text (`[Contact] Name: +phone`) |
+
+To mention group members with `send_message`, pass their full, non-device JIDs in the optional `mentions` array. Use `get_group_info` to find the participants and the group's addressing mode. Each member needs a standalone `@<digits>` token in the message using that mode. For example, in a phone-number-addressed group:
+
+```json
+{
+  "recipient": "123456@g.us",
+  "message": "Thanks, @447700900001!",
+  "mentions": ["447700900001@s.whatsapp.net"]
+}
+```
+
+For a LID-addressed group, use the participant's LID digits in the message token. The array accepts either known JID form, once per member. Invalid or ambiguous mentions return `Success: false` without sending. Omit `mentions` or pass `[]` for ordinary text.
 
 ### WhatsApp Business labels (opt-in)
 
