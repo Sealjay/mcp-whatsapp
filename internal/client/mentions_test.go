@@ -40,7 +40,7 @@ func TestSendWithMentionsPayload(t *testing.T) {
 				}, nil
 			}
 			message := "Thanks, @" + tc.wire.User + "!"
-			got := c.SendWithMentions(ctx, chat.String(), message, []string{tc.target.String()})
+			got := c.SendWithMentions(ctx, chat.String(), message, []string{tc.target.String()}, false)
 			if !got.Success || got.ID != "SENT-1" || len(*sent) != 1 || lookups != 1 {
 				t.Fatalf("result=%+v, sends=%d, lookups=%d", got, len(*sent), lookups)
 			}
@@ -102,14 +102,14 @@ func TestSendWithMentionsRefusesInvalidRequestsBeforeRateLimit(t *testing.T) {
 				}
 				return tc.group, nil
 			}
-			got := c.SendWithMentions(ctx, tc.recipient, tc.message, tc.mentions)
+			got := c.SendWithMentions(ctx, tc.recipient, tc.message, tc.mentions, true)
 			if got.Success || got.ID != "" || !strings.Contains(got.Message, tc.want) || len(*sent) != 0 {
 				t.Fatalf("result=%+v, sends=%d, want refusal containing %q", got, len(*sent), tc.want)
 			}
 		})
 	}
 	c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) { return &valid, nil }
-	if got := c.SendWithMentions(ctx, chat, token, []string{lid.String()}); !got.Success || len(*sent) != 1 {
+	if got := c.SendWithMentions(ctx, chat, token, []string{lid.String()}, false); !got.Success || len(*sent) != 1 {
 		t.Fatalf("valid send after refusals: %+v, sends=%d", got, len(*sent))
 	}
 }

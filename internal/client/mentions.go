@@ -12,9 +12,9 @@ import (
 )
 
 // SendWithMentions sends text with explicit group participant mentions.
-func (c *Client) SendWithMentions(ctx context.Context, recipient, message string, mentions []string) SendResult {
+func (c *Client) SendWithMentions(ctx context.Context, recipient, message string, mentions []string, linkPreview bool) SendResult {
 	if len(mentions) == 0 {
-		return c.Send(ctx, recipient, message)
+		return c.Send(ctx, recipient, message, linkPreview)
 	}
 
 	chat, err := parseRecipient(recipient)
@@ -46,12 +46,15 @@ func (c *Client) SendWithMentions(ctx context.Context, recipient, message string
 		return SendResult{Message: err.Error()}
 	}
 
-	msg := &waProto.Message{ExtendedTextMessage: &waProto.ExtendedTextMessage{
-		Text:        proto.String(message),
-		ContextInfo: &waProto.ContextInfo{MentionedJID: mentioned},
-	}}
+	opts := SendMediaOptions{Recipient: recipient, Caption: message, linkPreview: linkPreview}
+	ext := c.textLinkPreview(ctx, opts)
+	if ext == nil {
+		ext = &waProto.ExtendedTextMessage{Text: proto.String(message)}
+	}
+	ext.ContextInfo = &waProto.ContextInfo{MentionedJID: mentioned}
+	msg := &waProto.Message{ExtendedTextMessage: ext}
 	applyDisappearingTimer(msg, group.DisappearingTimer)
-	return c.sendPayload(ctx, wa, chat, SendMediaOptions{Recipient: recipient, Caption: message}, false, msg)
+	return c.sendPayload(ctx, wa, chat, opts, false, msg)
 }
 
 func resolveMentions(group *types.GroupInfo, message string, targets []types.JID) ([]string, error) {
