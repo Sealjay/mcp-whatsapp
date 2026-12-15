@@ -23,6 +23,10 @@ func (s *Store) FormatMessage(ctx context.Context, m Message, showChatInfo bool)
 		b.WriteString("] ")
 	}
 
+	if m.ReadState != "" {
+		b.WriteString("[read_state: " + m.ReadState + "] ")
+	}
+
 	if showChatInfo && m.ChatName != "" {
 		b.WriteString("Chat: ")
 		b.WriteString(m.ChatName)

@@ -342,6 +342,16 @@ Remove unwanted files from this list to free space, or restart with the same `-s
 
 Keep the same `-store` when restarting to preserve the queue and quota accounting. If the daemon stops part-way through a history batch, WhatsApp must deliver that batch again before its incomplete jobs can run. The worker logs aggregate backlog, quota pauses and expired links. It records an expired locator once and retries transient download failures once after five minutes. Use `download_media` to try phone-assisted recovery for a particular expired attachment.
 
+### Message read evidence
+
+`list_messages` shows a `[read_state: …]` annotation per message. `get_message_context` returns the same value in the JSON `read_state` field, including on surrounding messages and the cached quoted message.
+
+- `read_by_me` means the paired account read an incoming message, based on a linked-device read receipt or a read receipt successfully sent by this daemon. Each successful batch from `mark_read`, `mark_chat_read` or a transfer that marks the chat contributes evidence.
+- `read_by_other` means at least one other account sent a read receipt for an outgoing message. This also applies in groups.
+- `unknown` means this cache lacks positive read evidence. Older or unsynchronised messages and messages with suppressed receipts can all have this state. Treat it as unknown when presenting unread status.
+
+Read evidence survives restarts and can apply to a message cached after the receipt arrived. The tools expose these per-message states without reader identities or unread totals.
+
 ### Edits and deletions
 
 The cache follows edits and deletions, whether they arrive live, in history sync, or are made through `edit_message` / `delete_message`:

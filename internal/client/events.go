@@ -32,7 +32,8 @@ func (c *Client) StartEventHandler() {
 		c.waMu.Unlock()
 		return
 	}
-	c.handlerID = c.wa.AddEventHandler(func(evt interface{}) {
+	wa := c.wa
+	c.handlerID = wa.AddEventHandler(func(evt interface{}) {
 		c.trackConnectionEvent(evt)
 		switch v := evt.(type) {
 		case *events.Message:
@@ -70,7 +71,7 @@ func (c *Client) StartEventHandler() {
 		case *events.OfflineSyncCompleted:
 			c.log.Infof("Offline sync completed - %d messages synced", v.Count)
 		case *events.Receipt:
-			c.log.Debugf("Receipt for %d messages: %s", len(v.MessageIDs), v.Type)
+			c.handleReadReceipt(wa.Store, v)
 		case *events.UndecryptableMessage:
 			c.log.Warnf("Undecryptable message from %s", c.redactor.JID(v.Info.Sender.String()))
 		default:
