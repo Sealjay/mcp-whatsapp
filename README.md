@@ -215,7 +215,7 @@ Enable with `serve -enable-labels` or `WHATSAPP_MCP_LABELS=1`. Label tools are n
 
 | Tool | Purpose |
 |---|---|
-| `create_group` | Create a group with a name and initial participants |
+| `create_group` | Create a group with a name and initial participants; only admins may share group history |
 | `leave_group` | Leave a group |
 | `list_groups` | List all groups the user is a member of |
 | `get_group_info` | Full group metadata (participants, settings, invite config) |

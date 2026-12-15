@@ -28,6 +28,14 @@ func parseParticipantJIDs(raws []string) ([]types.JID, error) {
 	return out, nil
 }
 
+// The SDK otherwise explicitly enables history sharing for every member.
+func groupCreationRequest(name string, participants []types.JID) whatsmeow.ReqCreateGroup {
+	return whatsmeow.ReqCreateGroup{
+		Name: name, Participants: participants,
+		MemberShareGroupHistoryMode: types.GroupMemberShareGroupHistoryModeAdmin,
+	}
+}
+
 // CreateGroup creates a new group with the given name and initial participants.
 // Returns the new group JID as a string and its info serialised as JSON.
 func (c *Client) CreateGroup(ctx context.Context, name string, participants []string) (string, string, error) {
@@ -41,10 +49,7 @@ func (c *Client) CreateGroup(ctx context.Context, name string, participants []st
 	if err != nil {
 		return "", "", err
 	}
-	info, err := c.waClient().CreateGroup(ctx, whatsmeow.ReqCreateGroup{
-		Name:         name,
-		Participants: jids,
-	})
+	info, err := c.waClient().CreateGroup(ctx, groupCreationRequest(name, jids))
 	if err != nil {
 		return "", "", fmt.Errorf("create group: %w", err)
 	}
