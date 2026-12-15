@@ -65,6 +65,7 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	fs.BoolVar(&readOnly, "read-only", readOnly, "exclude tools that send or mutate WhatsApp (env WHATSAPP_MCP_READ_ONLY)")
 	fs.BoolVar(&labelsEnabled, "enable-labels", labelsEnabled, "enable WhatsApp Business label sync and tools (env WHATSAPP_MCP_LABELS)")
 	allowedChatsRaw := fs.String("allowed-chats", os.Getenv("WHATSAPP_MCP_ALLOWED_CHATS"), "restrict all tools to these chats: comma-separated phone numbers, JIDs, LIDs or group JIDs (env WHATSAPP_MCP_ALLOWED_CHATS)")
+	recoverChatsRaw := fs.String("recover-chats", os.Getenv("WHATSAPP_MCP_RECOVER_CHATS"), "ask the phone to resend unavailable messages in these chats: comma-separated phone numbers, JIDs, LIDs or group JIDs (env WHATSAPP_MCP_RECOVER_CHATS)")
 	fs.BoolVar(&linkPreviews, "enable-link-previews", linkPreviews, "fetch a link preview for sent text that contains a URL (env WHATSAPP_MCP_LINK_PREVIEWS)")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -82,6 +83,11 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	})
 	if allowlistConfigured && len(allowedChats) == 0 {
 		fmt.Fprintln(os.Stderr, "-allowed-chats must contain at least one chat")
+		return 2
+	}
+	recoverChats, err := recoveryChats(*recoverChatsRaw, readOnly, allowedChats)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "-recover-chats: %v\n", err)
 		return 2
 	}
 	if len(allowedChats) > 0 && *transferAddr != "" {
@@ -168,6 +174,7 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 		LabelsEnabled:       labelsEnabled,
 		FullHistory:         fullHistory,
 		LinkPreviewsEnabled: linkPreviews,
+		Recovery:            client.RecoveryConfig{Chats: recoverChats},
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "init client: %v\n", err)
@@ -211,6 +218,9 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	}
 	if labelsEnabled {
 		fmt.Fprintln(os.Stderr, "WhatsApp Business label sync and tools are enabled")
+	}
+	if len(recoverChats) > 0 {
+		fmt.Fprintf(os.Stderr, "message recovery: unavailable messages in %d chat(s) are requested from the phone\n", len(recoverChats))
 	}
 	if linkPreviews {
 		fmt.Fprintln(os.Stderr, "Link previews are enabled: send_message fetches the first URL in its text")
@@ -301,4 +311,29 @@ func isLoopbackAddr(addr string) bool {
 		}
 	}
 	return true
+}
+
+// recoveryChats parses -recover-chats. Recovery sends requests to the
+// account's phone, so it is refused in read-only mode, and with -allowed-chats
+// every recovery chat must also be allowed.
+func recoveryChats(raw string, readOnly bool, allowedChats []string) ([]string, error) {
+	chats, err := mcpsrv.ParseChatAllowlist(raw)
+	if err != nil || len(chats) == 0 {
+		return nil, err
+	}
+	if readOnly {
+		return nil, errors.New("cannot be combined with read-only mode: recovery sends requests to the phone")
+	}
+	if len(allowedChats) > 0 {
+		allowed := make(map[string]bool, len(allowedChats))
+		for _, chat := range allowedChats {
+			allowed[chat] = true
+		}
+		for _, chat := range chats {
+			if !allowed[chat] {
+				return nil, fmt.Errorf("chat %q is not in -allowed-chats", chat)
+			}
+		}
+	}
+	return chats, nil
 }

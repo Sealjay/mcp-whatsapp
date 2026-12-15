@@ -37,15 +37,7 @@ func (c *Client) StartEventHandler() {
 		c.trackConnectionEvent(evt)
 		switch v := evt.(type) {
 		case *events.Message:
-			// We never request placeholder resends. whatsmeow dispatches both
-			// the enclosed web message (even without a request ID) and the
-			// phone's envelope. History arrives separately as HistorySync.
-			response := v.Message.GetProtocolMessage().GetPeerDataOperationRequestResponseMessage()
-			if v.SourceWebMsg != nil ||
-				response.GetPeerDataOperationRequestType() == waProto.PeerDataOperationRequestType_PLACEHOLDER_MESSAGE_RESEND {
-				return
-			}
-			c.handleMessage(v)
+			c.handleLiveMessage(v)
 		case *events.HistorySync:
 			c.handleHistorySync(v)
 		case *events.MediaRetry:
@@ -82,11 +74,7 @@ func (c *Client) StartEventHandler() {
 		case *events.Receipt:
 			c.handleReadReceipt(wa.Store, v)
 		case *events.UndecryptableMessage:
-			if v.IsUnavailable {
-				c.log.Warnf("Message unavailable on this device")
-			} else {
-				c.log.Warnf("Message could not be decrypted")
-			}
+			c.handleUnavailable(v)
 		default:
 			c.log.Debugf("Unhandled event type: %T", v)
 		}
