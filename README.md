@@ -108,6 +108,8 @@ Restart the client after changing its configuration.
 
 Ask the client to call `get_status` (connection and pairing state) and `list_chats`. An empty chat list straight after pairing can mean initial history has not arrived yet. Keep the phone online and the daemon running to receive history and new messages. You can then explicitly request more history with `request_sync`: it needs a connected client and at least one cached message in the target chat, runs asynchronously and cannot bootstrap an empty cache.
 
+For a sparse chat, `list_messages` accepts `backfill: true` with one `chat_jid` on an unfiltered first page (no cursor, sender, search or time filters). It immediately returns cached messages and a backfill status. If a cached anchor exists, it sends a peer history request to your own phone for at most the smaller of 50 messages and the gap between the effective limit (default 20, maximum 100) and cached rows. WhatsApp delivers history asynchronously and may return fewer messages; re-query later. An empty cache cannot be bootstrapped this way. The daemon applies one shared one-minute cooldown across all automatic backfills, including aliases and uncertain sends; the cooldown resets on restart. This opt-in network action also works in read-only mode. Without `backfill`, the response and offline behaviour are unchanged. `request_sync` remains available for manual requests.
+
 ### Remote media transfer (opt-in)
 
 Use `whatsapp-mcp transfer` when an MCP client can handle HTTPS links but cannot access the daemon's files. It serves its own bearer-authenticated MCP endpoint and talks to a separate loopback listener on `serve`. Connect existing MCP clients to their usual endpoint.
