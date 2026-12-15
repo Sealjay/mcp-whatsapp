@@ -105,9 +105,9 @@ type markReadArgs struct {
 
 func (s *Server) registerMarkRead() {
 	tool := mcp.NewTool("mark_read",
-		mcp.WithDescription("Mark specified incoming message IDs as read, or use mark_chat_read for a recent batch without IDs. Read receipts cannot be recalled and may be visible to senders depending on privacy settings. Returns the plain-text string `Marked N message(s) read in <chat_jid>`."),
+		mcp.WithDescription("Mark specific incoming messages as read, one sender per group call; use mark_chat_read for recent messages without selecting IDs. Senders may see the receipts and you cannot recall them. Returns `Marked N message(s) read in <chat_jid>`."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
-		mcp.WithArray("message_ids", mcp.Required(), mcp.Description("list of WhatsApp message IDs to ack (use `message_id` values from list_messages); must be non-empty"), mcp.Items(map[string]any{"type": "string"})),
+		mcp.WithArray("message_ids", mcp.Required(), mcp.Description("one or more WhatsApp message IDs from list_messages (`[ID: …]`), all from the same sender in a group"), mcp.Items(map[string]any{"type": "string"})),
 		mcp.WithString("sender_jid", mcp.Description("JID of the original sender; required in group chats, omit in 1:1 chats ("+jidDesc+")")),
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(false),
@@ -134,9 +134,9 @@ type markChatReadArgs struct {
 
 func (s *Server) registerMarkChatRead() {
 	tool := mcp.NewTool("mark_chat_read",
-		mcp.WithDescription("Mark the most recent cached incoming messages in a chat as read, up to the limit; use mark_read for specific IDs. Older messages may remain unread, and receipts cannot be recalled and may be visible to senders depending on privacy settings. Returns the plain-text string `Acked N message(s) in <chat_jid>`."),
+		mcp.WithDescription("Mark the latest cached incoming messages as read across senders (default 50); use mark_read for specific IDs. Older messages may stay unread and some senders may see receipts even if a later batch fails; you cannot recall receipts. Returns `Acked N message(s) in <chat_jid>`."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
-		mcp.WithNumber("limit", mcp.DefaultNumber(50), mcp.Description("how many of the most recent incoming messages to ack (default 50)")),
+		mcp.WithNumber("limit", mcp.DefaultNumber(50), mcp.Description("number of recent incoming messages to mark as read (default 50)")),
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),

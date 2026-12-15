@@ -168,10 +168,10 @@ The default set is 43 tools grouped by purpose. `-enable-labels` adds four read-
 | Tool | Purpose |
 |---|---|
 | `search_contacts` | Substring search across cached contact names and phone numbers |
-| `list_messages` | Query + filter messages; returns formatted text with context windows; replies show what they quote |
+| `list_messages` | Search or page through messages as text. If `get_message_context` reports an ambiguous ID, search within the right `chat_jid` and check the IDs in the results |
 | `list_chats` | List chats with last-message preview; sort by activity or name |
 | `get_chat` | Chat metadata by JID |
-| `get_message_context` | Before/after window around a specific message, plus the message it replies to (or a flag when that message is not cached) |
+| `get_message_context` | Look up a known message ID. Returns JSON with surrounding messages and the original it quotes, if available |
 | `get_poll_results` | Return the tally for a poll we have cached (includes 0-vote options) |
 | `download_media` | Download persisted media to a local path |
 | `request_sync` | Ask WhatsApp to backfill history for a chat that already has at least one cached message |
@@ -217,8 +217,8 @@ Enable with `serve -enable-labels` or `WHATSAPP_MCP_LABELS=1`. Label tools are n
 
 | Tool | Purpose |
 |---|---|
-| `mark_read` | Mark only the specified message IDs as read |
-| `mark_chat_read` | Mark a recent batch as read (default 50); older messages may remain unread |
+| `mark_read` | Mark specific incoming message IDs as read. In groups, send one request per sender |
+| `mark_chat_read` | Mark recent incoming messages across senders as read (default 50). Earlier receipts can reach senders even if a later batch fails |
 | `send_reaction` | React to a message (empty emoji clears an existing reaction) |
 | `send_reply` | Text reply that quotes a prior message |
 | `edit_message` | Edit a previously-sent message |
@@ -232,12 +232,12 @@ Enable with `serve -enable-labels` or `WHATSAPP_MCP_LABELS=1`. Label tools are n
 | `create_group` | Create a group with a name and initial participants; only admins may share group history |
 | `leave_group` | Leave a group |
 | `list_groups` | List all groups the user is a member of |
-| `get_group_info` | Full group metadata (participants, settings, invite config) |
+| `get_group_info` | Check the participants and current group settings before making changes |
 | `update_group_participants` | Add / remove / promote / demote participants (`action: add\|remove\|promote\|demote`). Checks first that you are an admin; people whose privacy settings block a direct add get a group-invite card in their 1:1 chat (`send_invite`, default true; optional `invite_message` caption) |
 | `set_group_name` | Change the group subject |
-| `set_group_topic` | Change the group description; empty string clears it |
-| `set_group_announce` | Toggle announce-only mode (only admins can send) |
-| `set_group_locked` | Toggle locked mode (only admins can edit group metadata) |
+| `set_group_topic` | Change the group description. You must supply `topic`; use `""` to clear it |
+| `set_group_announce` | Admins can choose who can post. Set `announce_only` to `true` for admins only or `false` for everyone |
+| `set_group_locked` | Admins can choose who can edit group details. Set `locked` to `true` for admins only or `false` for everyone |
 | `get_group_invite_link` | Get the invite link; `reset: true` revokes the previous link first |
 | `join_group_with_link` | Join a group via a `chat.whatsapp.com` URL or bare invite code |
 
@@ -263,8 +263,8 @@ Enable with `serve -enable-labels` or `WHATSAPP_MCP_LABELS=1`. Label tools are n
 | Tool | Purpose |
 |---|---|
 | `is_on_whatsapp` | Batch-check which phone numbers are registered on WhatsApp |
-| `get_status` | Check the connection and active account without retrieving the linking QR |
-| `pairing_status` | Report the device-pairing state as a structured `setup_state` envelope (`ready` / `awaiting_qr` + `qr_payload` or `expired` / `error`) for programmatic supervisors that surface the linking QR; keep it secret |
+| `get_status` | Diagnose connection problems without retrieving a linking QR |
+| `pairing_status` | Check `setup_state` during authorised pairing only. Keep the linking QR secret |
 
 ### Deferred
 
