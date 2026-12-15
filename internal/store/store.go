@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -38,18 +39,19 @@ func ChmodBestEffort(path string, mode os.FileMode) error {
 
 // Message mirrors the on-wire shape used by downstream consumers.
 type Message struct {
-	ID          string    `json:"id"`
-	ChatJID     string    `json:"chat_jid"`
-	Sender      string    `json:"sender"`                 // bare phone/user part
-	SenderPhone string    `json:"sender_phone,omitempty"` // full phone if resolvable
-	Content     string    `json:"content"`
-	Timestamp   time.Time `json:"timestamp"`
-	IsFromMe    bool      `json:"is_from_me"`
-	ReadState   string    `json:"read_state"`
-	IsGroup     bool      `json:"is_group"`
-	MediaType   string    `json:"media_type,omitempty"`
-	Filename    string    `json:"filename,omitempty"`
-	URL         string    `json:"url,omitempty"`
+	Event       *CalendarEvent `json:"-"`
+	ID          string         `json:"id"`
+	ChatJID     string         `json:"chat_jid"`
+	Sender      string         `json:"sender"`                 // bare phone/user part
+	SenderPhone string         `json:"sender_phone,omitempty"` // full phone if resolvable
+	Content     string         `json:"content"`
+	Timestamp   time.Time      `json:"timestamp"`
+	IsFromMe    bool           `json:"is_from_me"`
+	ReadState   string         `json:"read_state"`
+	IsGroup     bool           `json:"is_group"`
+	MediaType   string         `json:"media_type,omitempty"`
+	Filename    string         `json:"filename,omitempty"`
+	URL         string         `json:"url,omitempty"`
 	// DirectPath is the CDN path (starting with `/`, including the signed
 	// `?ccb=&oh=&oe=&_nc_sid=` auth query) captured verbatim from the
 	// WhatsApp media protobuf at receive/send time. When present, the
@@ -224,6 +226,14 @@ func (s *Store) StoreMessage(ctx context.Context, m Message, mediaKey, fileSHA25
 	if m.Content == "" && m.MediaType == "" {
 		return nil
 	}
+	var eventJSON any
+	if m.Event != nil {
+		payload, err := json.Marshal(m.Event)
+		if err != nil {
+			return fmt.Errorf("marshal event: %w", err)
+		}
+		eventJSON = string(payload)
+	}
 	m.Timestamp = m.Timestamp.UTC()
 	// Bind quote aliases at ?19 and ?20 for quoteColumnUpdate.
 	var quotedChatAliases [2]sql.NullString
@@ -244,19 +254,20 @@ func (s *Store) StoreMessage(ctx context.Context, m Message, mediaKey, fileSHA25
 		m.ID, m.ChatJID, m.Sender, m.Content, utcTimestampText(m.Timestamp), m.IsFromMe,
 		m.MediaType, m.Filename, m.URL, m.DirectPath, mediaKey, fileSHA256, fileEncSHA256, fileLength,
 		nullIfEmpty(m.QuotedMessageID), nullIfEmpty(m.QuotedChatJID), nullIfEmpty(m.QuotedSenderJID), nullIfEmpty(m.QuotedText),
-		quotedChatAliases[0], quotedChatAliases[1], m.ArchivePrivate, m.ID,
+		quotedChatAliases[0], quotedChatAliases[1], m.ArchivePrivate, m.ID, eventJSON,
 	}
 	for _, chat := range markerChats {
 		args = append(args, chat)
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO messages
 		(id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, direct_path, media_key, file_sha256, file_enc_sha256, file_length,
-		 quoted_message_id, quoted_chat_jid, quoted_sender_jid, quoted_text, archive_private, deleted_for_me_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?21,
+		 quoted_message_id, quoted_chat_jid, quoted_sender_jid, quoted_text, archive_private, event_json, deleted_for_me_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?21, ?23,
 		 (SELECT MIN(deleted_at) FROM deleted_for_me WHERE message_id = ?22 AND chat_jid IN (?`+strings.Repeat(", ?", len(markerChats)-1)+`)))
 		ON CONFLICT (id, chat_jid) DO UPDATE SET
 			sender = excluded.sender,
 			content = CASE WHEN messages.edited_at IS NULL THEN excluded.content ELSE messages.content END,
+			event_json = CASE WHEN messages.edited_at IS NULL THEN COALESCE(excluded.event_json, messages.event_json) ELSE messages.event_json END,
 			timestamp = excluded.timestamp,
 			is_from_me = excluded.is_from_me,
 			media_type = excluded.media_type,
@@ -492,6 +503,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	quoted_text TEXT,
 	deleted_for_me_at TIMESTAMP,
 	archive_private INTEGER NOT NULL DEFAULT 0,
+	event_json TEXT,
 	PRIMARY KEY (id, chat_jid),
 	FOREIGN KEY (chat_jid) REFERENCES chats(jid)
 );
@@ -532,6 +544,18 @@ CREATE TABLE IF NOT EXISTS pending_poll_votes (
 	payload BLOB NOT NULL CHECK(length(payload) BETWEEN 1 AND 16384),
 	PRIMARY KEY (owner_jid, chat_jid, message_id)
 );
+
+CREATE TABLE IF NOT EXISTS pending_calendar_event_edits (
+	receipt INTEGER PRIMARY KEY AUTOINCREMENT,
+	owner_jid TEXT NOT NULL,
+	chat_jid TEXT NOT NULL,
+	sender_jid TEXT NOT NULL,
+	message_id TEXT NOT NULL,
+	is_from_me BOOLEAN NOT NULL,
+	timestamp TIMESTAMP NOT NULL,
+	payload BLOB NOT NULL CHECK(length(payload) BETWEEN 1 AND 16384),
+	UNIQUE (owner_jid, chat_jid, message_id, sender_jid)
+);
 `
 
 // migrateSchema brings legacy databases up to the current layout. SQLite lacks
@@ -555,6 +579,7 @@ func migrateSchema(db *sql.DB) error {
 	hasQuotedText := false
 	hasDeletedForMeAt := false
 	hasArchivePrivate := false
+	hasEventJSON := false
 	for rows.Next() {
 		var (
 			cid        int
@@ -599,6 +624,9 @@ func migrateSchema(db *sql.DB) error {
 		}
 		if name == "archive_private" {
 			hasArchivePrivate = true
+		}
+		if name == "event_json" {
+			hasEventJSON = true
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -657,6 +685,11 @@ func migrateSchema(db *sql.DB) error {
 	if !hasArchivePrivate {
 		if _, err := db.Exec("ALTER TABLE messages ADD COLUMN archive_private INTEGER NOT NULL DEFAULT 0"); err != nil {
 			return fmt.Errorf("add column archive_private: %w", err)
+		}
+	}
+	if !hasEventJSON {
+		if _, err := db.Exec("ALTER TABLE messages ADD COLUMN event_json TEXT"); err != nil {
+			return fmt.Errorf("add column event_json: %w", err)
 		}
 	}
 	if err := ensurePollVoteReceivedAt(db); err != nil {

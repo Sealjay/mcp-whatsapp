@@ -490,9 +490,8 @@ func TestAllowlistGroupSenderFormatting(t *testing.T) {
 	}
 }
 
-func TestAllowlistAliasesAndBackfill(t *testing.T) {
-	h := newAllowlistHarness(t, true)
-	st := h.server.client.Store()
+func seedAllowedChatAliases(t *testing.T, st *store.Store) {
+	t.Helper()
 	mapping, err := sql.Open("sqlite3", filepath.Join(st.Dir(), "whatsapp.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -501,6 +500,12 @@ func TestAllowlistAliasesAndBackfill(t *testing.T) {
 	if _, err := mapping.ExecContext(t.Context(), "INSERT INTO whatsmeow_lid_map (lid, pn) VALUES ('111', '447700900001'), ('222', '447700900002')"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestAllowlistAliasesAndBackfill(t *testing.T) {
+	h := newAllowlistHarness(t, true)
+	st := h.server.client.Store()
+	seedAllowedChatAliases(t, st)
 
 	const lid = "111@lid"
 	if out, isErr := h.call("get_chat", map[string]any{"chat_jid": lid}); isErr || !strings.Contains(out, allowedDM) {

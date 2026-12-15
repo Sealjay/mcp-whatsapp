@@ -172,7 +172,7 @@ func (c *Client) checkSendRate(ctx context.Context, recipientJID types.JID) erro
 }
 
 // sendMessage sends msg to `to` after checkSendRate admits it. Replies,
-// reactions, polls, poll votes and contact cards all send through it, so none
+// reactions, polls, poll votes, events and contact cards all send through it, so none
 // of them bypasses the limiter. send and inviteParticipant check the limiter
 // themselves before uploading media or building the invite, and the
 // history-sync request to our own phone is not a chat message.
@@ -239,6 +239,8 @@ func applyDisappearingTimer(msg *waProto.Message, seconds uint32) {
 		ci = &msg.AudioMessage.ContextInfo
 	case msg.DocumentMessage != nil:
 		ci = &msg.DocumentMessage.ContextInfo
+	case msg.EventMessage != nil:
+		ci = &msg.EventMessage.ContextInfo
 	case msg.ContactMessage != nil:
 		ci = &msg.ContactMessage.ContextInfo
 	case msg.PollCreationMessage != nil:
@@ -500,12 +502,16 @@ func (c *Client) persistSent(ctx context.Context, recipientJID types.JID, msgID,
 		Filename:   storedFilename,
 		URL:        storedURL,
 		DirectPath: storedDirectPath,
+		Event:      calendarEventOf(msg),
 	}
 	c.applyQuote(&m, msg, chatJID)
 	err := c.store.StoreMessage(ctx, m, storedMediaKey, storedFileSHA256, storedFileEnc, storedFileLength)
 	if err != nil {
 		c.log.Warnf("Failed to store sent message: %v", err)
 		return
+	}
+	if m.Event != nil {
+		c.replayCalendarEventEdits(ctx, recipientJID.ToNonAD().String())
 	}
 	c.log.Infof("[%s] -> %s [%s]: %s", now.Format("2006-01-02 15:04:05"), c.redactor.JID(chatJID), c.redactor.MsgID(msgID), c.redactor.Body(message))
 }

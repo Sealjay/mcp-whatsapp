@@ -105,7 +105,7 @@ func (c *Client) SendPollVote(ctx context.Context, chatJID, pollMessageID string
 		}
 		seen[option] = struct{}{}
 	}
-	voter := c.pollVoteOwner()
+	voter := c.cacheOwnerJID()
 	if voter == "" {
 		return SendResult{Message: "Unable to verify the voting account"}
 	}

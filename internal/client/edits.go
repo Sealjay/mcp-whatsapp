@@ -50,31 +50,41 @@ func protocolChange(m *waProto.Message, at time.Time) (messageChange, bool) {
 }
 
 // messageChangeOf returns the edit or revoke in evt, whose unwrapped message
-// is m: a ProtocolMessage, or an edit encrypted with the original message's
-// secret (SecretEncryptedMessage of type MESSAGE_EDIT).
+// is m: a ProtocolMessage or an encrypted MESSAGE_EDIT.
 func (c *Client) messageChangeOf(ctx context.Context, m *waProto.Message, evt *events.Message) (messageChange, bool) {
 	if ch, ok := protocolChange(m, evt.Info.Timestamp); ok {
 		return ch, true
 	}
 	enc := m.GetSecretEncryptedMessage()
-	if enc == nil || enc.GetSecretEncType() != waE2E.SecretEncryptedMessage_MESSAGE_EDIT || enc.GetTargetMessageKey().GetID() == "" {
+	if enc.GetTargetMessageKey().GetID() == "" {
+		return messageChange{}, false
+	}
+	if enc.GetSecretEncType() != waE2E.SecretEncryptedMessage_MESSAGE_EDIT {
 		return messageChange{}, false
 	}
 	// Decryption needs the editor's JID and the original's stored secret.
 	if evt.Info.Sender.IsEmpty() || c.waClient() == nil || c.waClient().Store == nil || c.waClient().Store.MsgSecrets == nil {
 		return messageChange{}, false
 	}
-	decrypted, err := c.waClient().DecryptSecretEncryptedMessage(ctx, &events.Message{Info: evt.Info, Message: m})
+	content, err := c.decryptEdit(ctx, &events.Message{Info: evt.Info, Message: m})
 	if err != nil {
 		c.log.Warnf("Failed to decrypt edit of %s in %s: %v",
 			c.redactor.MsgID(enc.GetTargetMessageKey().GetID()), c.redactor.JID(evt.Info.Chat.String()), c.redactor.Err(err))
 		return messageChange{}, false
 	}
+	return messageChange{target: enc.GetTargetMessageKey(), content: content, at: evt.Info.Timestamp}, true
+}
+
+func (c *Client) decryptEdit(ctx context.Context, evt *events.Message) (*waProto.Message, error) {
+	decrypted, err := c.waClient().DecryptSecretEncryptedMessage(ctx, evt)
+	if err != nil {
+		return nil, err
+	}
 	content := (&events.Message{RawMessage: decrypted}).UnwrapRaw().Message
 	if pm := content.GetProtocolMessage(); pm.GetType() == waProto.ProtocolMessage_MESSAGE_EDIT && pm.GetEditedMessage() != nil {
 		content = pm.GetEditedMessage()
 	}
-	return messageChange{target: enc.GetTargetMessageKey(), content: content, at: evt.Info.Timestamp}, true
+	return content, nil
 }
 
 // applyChange applies an edit or revoke to the cached original in chatJID
@@ -106,7 +116,11 @@ func (c *Client) applyChange(ctx context.Context, chatJID string, chat types.JID
 			c.log.Debugf("Ignoring edit of %s in %s: no text in the edited message", c.redactor.MsgID(id), c.redactor.JID(chatJID))
 			return nil
 		}
-		applied, err = c.store.ApplyEdit(ctx, chatJID, id, author, content, ch.at)
+		if event := calendarEventOf(ch.content); event != nil {
+			applied, err = c.store.ApplyCalendarEventEdit(ctx, chatJID, id, author, content, *event, ch.at)
+		} else {
+			applied, err = c.store.ApplyEdit(ctx, chatJID, id, author, content, ch.at)
+		}
 	}
 	switch {
 	case err != nil:
