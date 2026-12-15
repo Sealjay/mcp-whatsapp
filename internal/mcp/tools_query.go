@@ -289,7 +289,7 @@ func (s *Server) registerIsOnWhatsApp() {
 
 func (s *Server) registerGetStatus() {
 	tool := mcp.NewTool("get_status",
-		mcp.WithDescription("Report the WhatsApp connection state and its transition time, paired account, and read-only mode. Read-only with no side effects; use when other tools fail with auth or connection errors. Returns `{connected, paired, connection_state, connection_state_since, read_only, own_jid?, own_phone?, hint?}`; `hint` gives the pairing UI when unpaired."),
+		mcp.WithDescription("Report the WhatsApp connection state and its transition time, paired account, and read-only mode. Read-only with no side effects; use after connection errors, or use pairing_status to obtain the linking QR. Returns `{connected, paired, connection_state, connection_state_since, read_only, own_jid?, own_phone?, hint?}`; `hint` gives the pairing UI when unpaired."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),
@@ -326,7 +326,7 @@ func (s *Server) registerGetStatus() {
 // keeping the awaiting_qr / error envelopes free of any whatsmeow dependency.
 func (s *Server) registerPairingStatus() {
 	tool := mcp.NewTool("pairing_status",
-		mcp.WithDescription("Report the WhatsApp device-pairing state as a structured `setup_state` envelope for programmatic supervisors that surface the linking QR to their own clients (e.g. a polling daemon). Read-only; no side effects. Returns a JSON object `{type:\"setup_state\", state, …}` where `state` is `ready` (paired and connected; adds own_jid/own_phone), `awaiting_qr` (unpaired; adds qr_payload when a pairing code is cached, or expired=true when the last pairing session expired and a new one starts once /pair is opened or a pairing code is requested), or `error` (pairing cache unavailable)."),
+		mcp.WithDescription("Report the WhatsApp device-pairing state as a structured `setup_state` envelope for programmatic supervisors that surface the linking QR to their own clients (e.g. a polling daemon). Read-only; treat the QR as a secret and use get_status for diagnostics without a QR. Returns a JSON object `{type:\"setup_state\", state, …}` where `state` is `ready` (paired and connected; adds own_jid/own_phone), `awaiting_qr` (unpaired; adds qr_payload when a pairing code is cached, or expired=true when the last pairing session expired and a new one starts once /pair is opened or a pairing code is requested), or `error` (cache unavailable or paired but disconnected; check get_status before retrying)."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),
@@ -337,7 +337,8 @@ func (s *Server) registerPairingStatus() {
 		ready := false
 		// Short-circuits before touching s.client unless we are paired, so a
 		// nil cache or unpaired state never dereferences the WhatsApp client.
-		if s.cache != nil && s.cache.Paired() && s.client.IsConnected() {
+		paired := s.cache != nil && s.cache.Paired()
+		if paired && s.client != nil && s.client.IsConnected() {
 			if wa := s.client.WA(); wa != nil && wa.Store != nil && wa.Store.ID != nil {
 				ownJID = wa.Store.ID.String()
 				ownPhone = wa.Store.ID.User
@@ -354,6 +355,9 @@ func (s *Server) registerPairingStatus() {
 		case s.cache == nil:
 			resp["state"] = "error"
 			resp["detail"] = "pairing cache unavailable"
+		case paired:
+			resp["state"] = "error"
+			resp["detail"] = "Already paired but not ready. Check get_status and wait for reconnection; do not pair again."
 		case s.cache.QR() != "":
 			resp["state"] = "awaiting_qr"
 			resp["qr_payload"] = s.cache.QR()

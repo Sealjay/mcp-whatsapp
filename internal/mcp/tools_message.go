@@ -105,7 +105,7 @@ type markReadArgs struct {
 
 func (s *Server) registerMarkRead() {
 	tool := mcp.NewTool("mark_read",
-		mcp.WithDescription("Mark specific incoming messages as read; senders receive read receipts (subject to their privacy settings) and the chat's unread badge decrements. Cannot be unread once acked. Use mark_chat_read to clear the unread badge for an entire chat without enumerating message IDs. Returns the plain-text string `Marked N message(s) read in <chat_jid>`."),
+		mcp.WithDescription("Mark specified incoming message IDs as read, or use mark_chat_read for a recent batch without IDs. Read receipts cannot be recalled and may be visible to senders depending on privacy settings. Returns the plain-text string `Marked N message(s) read in <chat_jid>`."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
 		mcp.WithArray("message_ids", mcp.Required(), mcp.Description("list of WhatsApp message IDs to ack (use `message_id` values from list_messages); must be non-empty"), mcp.Items(map[string]any{"type": "string"})),
 		mcp.WithString("sender_jid", mcp.Description("JID of the original sender; required in group chats, omit in 1:1 chats ("+jidDesc+")")),
@@ -134,7 +134,7 @@ type markChatReadArgs struct {
 
 func (s *Server) registerMarkChatRead() {
 	tool := mcp.NewTool("mark_chat_read",
-		mcp.WithDescription("Ack the most recent incoming messages in a chat to clear its unread badge; senders receive read receipts (subject to their privacy settings). Cannot be unread once acked. Use mark_read for ack-by-message-ID. Returns the plain-text string `Acked N message(s) in <chat_jid>`."),
+		mcp.WithDescription("Mark the most recent cached incoming messages in a chat as read, up to the limit; use mark_read for specific IDs. Older messages may remain unread, and receipts cannot be recalled and may be visible to senders depending on privacy settings. Returns the plain-text string `Acked N message(s) in <chat_jid>`."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
 		mcp.WithNumber("limit", mcp.DefaultNumber(50), mcp.Description("how many of the most recent incoming messages to ack (default 50)")),
 		mcp.WithReadOnlyHintAnnotation(false),
