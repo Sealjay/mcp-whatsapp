@@ -1,6 +1,10 @@
 package transcribe
 
 import (
+	"errors"
+	"github.com/sealjay/mcp-whatsapp/internal/security"
+	"net/url"
+
 	"context"
 	"io"
 	"net/http"
@@ -150,11 +154,15 @@ func TestTranscribe_RejectsHTTPSDowngrade(t *testing.T) {
 	}))
 	defer source.Close()
 
-	originalTransport := http.DefaultTransport
-	http.DefaultTransport = source.Client().Transport
-	t.Cleanup(func() { http.DefaultTransport = originalTransport })
-
-	_, err := Transcribe(context.Background(), Config{URL: source.URL, AllowRemote: true, Token: "test-token"}, writeAudio(t, "AUDIO"), "")
+	req, err := http.NewRequest(http.MethodPost, source.URL, strings.NewReader("AUDIO"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer test-token")
+	client := transcriptionClient(req.URL, true)
+	defer client.CloseIdleConnections()
+	client.Transport.(*http.Transport).TLSClientConfig = source.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	_, err = sendRequest(client, req)
 	if requests.Load() != 0 {
 		t.Fatal("transcription followed an HTTPS-to-HTTP redirect")
 	}
@@ -238,5 +246,28 @@ func TestConfigFromEnv(t *testing.T) {
 	c = ConfigFromEnv()
 	if c.Enabled() || c.MaxSecondsOrDefault() != defaultMaxSeconds {
 		t.Fatalf("defaults: %+v", c)
+	}
+}
+
+func TestTranscriptionDialPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		endpoint, addr string
+		remote         bool
+	}{
+		{"http://localhost", "10.0.0.1:443", true},
+		{"https://service.example", "169.254.169.254:443", true},
+		{"https://service.example", "127.0.0.1:443", true},
+	} {
+		u, _ := url.Parse(tc.endpoint)
+		h := transcriptionClient(u, tc.remote)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_, err := h.Transport.(*http.Transport).DialContext(ctx, "tcp", tc.addr)
+		cancel()
+		if !errors.Is(err, security.ErrAddressRefused) {
+			t.Errorf("%s -> %s: %v", tc.endpoint, tc.addr, err)
+		}
+	}
+	if _, err := (Config{URL: "https://10.0.0.5:9000", AllowRemote: true}).endpoint(); err != nil {
+		t.Fatal(err)
 	}
 }

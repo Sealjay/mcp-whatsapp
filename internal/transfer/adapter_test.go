@@ -1,6 +1,8 @@
 package transfer
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/security"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -30,7 +32,7 @@ const (
 func makeTestAdapter(t *testing.T, backend http.HandlerFunc, allowSend bool, hosts string) *adapter {
 	t.Helper()
 	private := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !validBearer(r, testBackendToken) {
+		if !security.ValidBearer(r, testBackendToken) {
 			t.Error("adapter sent no backend credential")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return

@@ -101,7 +101,7 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	}
 
 	addr = resolveAddr(addr)
-	if !allowRemote && !isLoopbackAddr(addr) {
+	if !allowRemote && !security.IsLoopbackBind(addr) {
 		fmt.Fprintf(os.Stderr, "refusing to bind to non-loopback address %q; pass -allow-remote if you mean it\n", addr)
 		return 2
 	}
@@ -119,7 +119,7 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	}
 
 	transferToken := os.Getenv("WHATSAPP_MCP_TRANSFER_BACKEND_TOKEN")
-	if *transferAddr != "" && (!transfer.IsLoopbackLiteral(*transferAddr) || transferToken == "" ||
+	if *transferAddr != "" && (!security.IsLoopbackLiteral(*transferAddr) || transferToken == "" ||
 		transferToken == authToken || transferToken == os.Getenv("WHATSAPP_MCP_TRANSFER_TOKEN")) {
 		fmt.Fprintln(os.Stderr, "serve: -transfer-addr requires a literal loopback address and a distinct WHATSAPP_MCP_TRANSFER_BACKEND_TOKEN")
 		return 2
@@ -274,31 +274,4 @@ func resolveAddr(flagValue string) string {
 		return env
 	}
 	return "127.0.0.1:8765"
-}
-
-// isLoopbackAddr reports whether addr's host resolves to a loopback IP.
-// Hostnames (including "localhost") are resolved via DNS; all returned
-// addresses must be loopback for the check to pass. Non-loopback binds
-// require -allow-remote.
-func isLoopbackAddr(addr string) bool {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return false
-	}
-	// If it parses directly as an IP, check without DNS.
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback()
-	}
-	// Resolve hostname and require every address to be loopback.
-	addrs, err := net.LookupHost(host)
-	if err != nil || len(addrs) == 0 {
-		return false
-	}
-	for _, a := range addrs {
-		ip := net.ParseIP(a)
-		if ip == nil || !ip.IsLoopback() {
-			return false
-		}
-	}
-	return true
 }

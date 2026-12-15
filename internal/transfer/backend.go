@@ -68,7 +68,7 @@ func NewBackend(c backendClient, token, stageRoot string, allowSend bool) http.H
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		if b.token == "" || !validBearer(r, b.token) {
+		if b.token == "" || !security.ValidBearer(r, b.token) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return

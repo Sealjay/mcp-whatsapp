@@ -1,6 +1,8 @@
 package client
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/security"
+
 	"bytes"
 	"context"
 	"errors"
@@ -11,13 +13,11 @@ import (
 	_ "image/png" // register the PNG decoder for og:image thumbnails
 	"io"
 	"mime"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -45,8 +45,6 @@ const (
 	linkPreviewUserAgent    = "whatsapp-mcp link preview"
 )
 
-var errLinkPreviewRefusedAddr = errors.New("link preview: refused non-public address")
-
 // linkPreviewer fetches pages and images for link previews. Its HTTP client
 // keeps no cookies, ignores proxy settings, and refuses to connect to any
 // address allowAddr rejects, checked on the resolved IP of every connection
@@ -60,29 +58,10 @@ type linkPreviewer struct {
 // Production passes security.IsPublicAddr; tests pass a looser check so
 // httptest servers on loopback are reachable.
 func newLinkPreviewer(allowAddr func(netip.Addr) bool) *linkPreviewer {
-	dialer := &net.Dialer{
-		Timeout: linkPreviewTimeout,
-		// Control sees the resolved IP:port of each connection attempt.
-		Control: func(_, address string, _ syscall.RawConn) error {
-			host, _, err := net.SplitHostPort(address)
-			if err != nil {
-				return err
-			}
-			addr, err := netip.ParseAddr(host)
-			if err != nil || !allowAddr(addr) {
-				return errLinkPreviewRefusedAddr
-			}
-			return nil
-		},
-	}
-	transport := &http.Transport{
-		DialContext:           dialer.DialContext,
-		ForceAttemptHTTP2:     true,
-		TLSHandshakeTimeout:   linkPreviewTimeout,
-		ResponseHeaderTimeout: linkPreviewTimeout,
-		MaxIdleConns:          4,
-		IdleConnTimeout:       30 * time.Second,
-	}
+	transport := security.NewSafeHTTPTransport(allowAddr)
+	transport.ForceAttemptHTTP2 = true
+	transport.ResponseHeaderTimeout = linkPreviewTimeout
+	transport.MaxIdleConns = 4
 	return &linkPreviewer{
 		http: &http.Client{
 			Transport: transport,

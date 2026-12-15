@@ -1,6 +1,10 @@
 package security
 
-import "net/netip"
+import (
+	"net"
+	"net/netip"
+	"strings"
+)
 
 // Go's IsGlobalUnicast permits private and some reserved addresses. Limit
 // IPv6 to global-unicast allocations, excluding the special ranges within
@@ -33,6 +37,46 @@ func IsPublicAddr(addr netip.Addr) bool {
 	}
 	for _, blocked := range sourceDenied {
 		if blocked.Contains(addr) {
+			return false
+		}
+	}
+	return true
+}
+
+// IsLoopbackHost is a syntactic check. Only localhost and loopback literals
+// qualify, never other names that happen to resolve to loopback today.
+func IsLoopbackHost(host string) bool {
+	return strings.EqualFold(host, "localhost") || isLoopbackIP(host)
+}
+func isLoopbackIP(host string) bool { return net.ParseIP(host).IsLoopback() }
+
+// IsLoopbackLiteral excludes DNS names so the bind and dial cannot resolve
+// differently after configuration is checked.
+func IsLoopbackLiteral(addr string) bool {
+	host, port, err := net.SplitHostPort(addr)
+	return err == nil && port != "" && isLoopbackIP(host)
+}
+
+// IsLoopbackBind reports whether addr's host resolves to a loopback IP.
+// Hostnames (including "localhost") are resolved via DNS; all returned
+// addresses must be loopback for the check to pass. Non-loopback binds
+// require -allow-remote.
+func IsLoopbackBind(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	// If it parses directly as an IP, check without DNS.
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	// Resolve hostname and require every address to be loopback.
+	addrs, err := net.LookupHost(host)
+	if err != nil || len(addrs) == 0 {
+		return false
+	}
+	for _, a := range addrs {
+		if !isLoopbackIP(a) {
 			return false
 		}
 	}
