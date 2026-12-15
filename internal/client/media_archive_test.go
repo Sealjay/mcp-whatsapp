@@ -280,6 +280,48 @@ func TestMediaArchiveQuotaAndRestart(t *testing.T) {
 	}
 }
 
+func TestMediaArchivePublicationWithConcurrentWriter(t *testing.T) {
+	ctx := t.Context()
+	c, s := newEditTestClient(t)
+	cfg := archiveConfig(t, "document", DefaultArchiveFileLimit, DefaultArchiveBudget)
+	c.archive = &mediaArchive{cfg: cfg}
+	if err := os.Mkdir(archiveStageDir(s.Dir()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	liveMsg(c, aliceJID, aliceJID, false, "live", liveTS, archiveDocument("/live"))
+
+	// Another event writes to the WAL between reserving and publishing.
+	// Publication must wait for it without repeating the fetch.
+	committed := make(chan error, 1)
+	fetches := 0
+	c.downloadMedia = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
+		fetches++
+		if fetches > 1 {
+			t.Fatal("repeated download")
+		}
+		tx, err := s.DB().BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO chats (jid) VALUES ('123@g.us')"); err != nil {
+			tx.Rollback()
+			t.Fatal(err)
+		}
+		time.AfterFunc(50*time.Millisecond, func() { committed <- tx.Commit() })
+		return archivePayload, nil
+	}
+	delta, found, err := c.archiveOne(ctx, liveTS, cfg.budget)
+	if err != nil || !found || fetches != 1 {
+		t.Fatalf("archive: found=%v, fetches=%d, err=%v", found, fetches, err)
+	}
+	if err := <-committed; err != nil {
+		t.Fatal(err)
+	}
+	if state := archiveState(t, s, "live"); state != "archived" || delta != int64(len(archivePayload)) {
+		t.Fatalf("archive: state=%s, charged=%d", state, delta)
+	}
+}
+
 func TestMediaArchiveReplacedDestinationOnlyChargedOnce(t *testing.T) {
 	ctx := context.Background()
 	c, s := newEditTestClient(t)
