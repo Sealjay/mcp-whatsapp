@@ -9,20 +9,9 @@
 [![Sealjay/mcp-whatsapp MCP server](https://glama.ai/mcp/servers/Sealjay/mcp-whatsapp/badges/score.svg?)](https://glama.ai/mcp/servers/Sealjay/mcp-whatsapp)
 [![GitHub issues](https://img.shields.io/github/issues/Sealjay/mcp-whatsapp)](https://github.com/Sealjay/mcp-whatsapp/issues)
 
-A local-first WhatsApp [MCP](https://modelcontextprotocol.io/) server for AI assistants, built as a single Go binary. Search cached conversations, send messages, manage groups and work with media through your own WhatsApp account. One HTTP daemon maintains the connection and local SQLite cache, and multiple MCP clients can share it.
+Use this [MCP](https://modelcontextprotocol.io/) server to search cached conversations, send messages and manage groups through your WhatsApp account. The Go binary uses [whatsmeow](https://github.com/tulir/whatsmeow) to connect to WhatsApp. One daemon maintains the local SQLite cache and serves multiple MCP clients.
 
-`whatsapp-mcp serve` listens on `127.0.0.1:8765`, serves MCP at `/mcp` and hosts a pairing page at `/pair`. It is built on [whatsmeow](https://github.com/tulir/whatsmeow).
-
-What you can do with it:
-
-- Search and read cached chats, contacts and message context, including edits and deletions.
-- Send text, files, voice notes, polls, contact cards, replies and reactions.
-- Create and manage groups, and manage the blocklist, privacy settings and presence.
-- Download media on demand, including recovery of expired links through your own phone.
-- Transcribe voice notes through a speech-to-text service you configure (opt-in).
-- Run with `serve -read-only` to exclude message-sending and account-mutation tools.
-
-There are 45 tools advertised by default. That count includes `transcribe_audio`, which needs a speech-to-text endpoint before it can work. Four optional, read-only WhatsApp Business label tools bring the total to 49. See [Tools](#tools) for the full reference and the [mode table](#tool-availability-by-mode).
+Start `whatsapp-mcp serve` to use the default loopback address, `127.0.0.1:8765`. Pair your phone at `/pair` and connect your MCP client to `/mcp`. See [tool availability by mode](#tool-availability-by-mode) before choosing which tools a client can use.
 
 > **Data sharing.** Anything read through MCP tools or resources (messages, contact names, media bytes) is available to your client, which may pass it to its model provider. Transcription uploads audio to the endpoint you configure.
 
@@ -104,11 +93,15 @@ Project scope writes `.mcp.json` in the project. Choose user scope instead if th
 
 Restart the client after changing its configuration.
 
-### First queries
+### Check the connection and find messages
 
-Ask the client to call `get_status` (connection and pairing state) and `list_chats`. An empty chat list straight after pairing can mean initial history has not arrived yet. Keep the phone online and the daemon running to receive history and new messages. You can then explicitly request more history with `request_sync`: it needs a connected client and at least one cached message in the target chat, runs asynchronously and cannot bootstrap an empty cache.
+1. Call `get_status` to check whether the device is paired and connected.
+2. Call `list_chats`. If it returns no chats just after pairing, keep the phone online and the daemon running. WhatsApp may not have delivered the initial history yet.
+3. To request older messages, call `request_sync` for a chat with at least one cached message. It needs a connection and cannot fill an empty cache. Call `list_messages` later to check what arrived.
 
-For a sparse chat, `list_messages` accepts `backfill: true` with one `chat_jid` on an unfiltered first page (no cursor, sender, search or time filters). It immediately returns cached messages and a backfill status. If a cached anchor exists, it sends a peer history request to your own phone for at most the smaller of 50 messages and the gap between the effective limit (default 20, maximum 100) and cached rows. WhatsApp delivers history asynchronously and may return fewer messages; re-query later. An empty cache cannot be bootstrapped this way. The daemon applies one shared one-minute cooldown across all automatic backfills, including aliases and uncertain sends; the cooldown resets on restart. This opt-in network action also works in read-only mode. Without `backfill`, the response and offline behaviour are unchanged. `request_sync` remains available for manual requests.
+For automatic backfill, call `list_messages` with `backfill: true` and one `chat_jid`. Use the first page without a cursor, sender, search term or time filter. The tool returns cached messages and a backfill status immediately.
+
+If the page is short and the cache has an anchor, the daemon asks your phone for the missing number of messages, up to 50. The page limit defaults to 20 and cannot exceed 100. WhatsApp may return fewer messages. All automatic requests share a one-minute cooldown, including chat aliases and requests whose send outcome is uncertain. Restarting the daemon clears the cooldown. Backfill also works in read-only mode. Without `backfill`, the tool reads the cache without requesting history.
 
 ### Remote media transfer (opt-in)
 
@@ -146,14 +139,27 @@ location /media/ {
 }
 ```
 
-- **Export.** Call `create_media_link(chat_jid, message_id)` using IDs from `list_messages`. It returns `url`, `expires_at`, `filename` and `size` in bytes. Give the URL to the HTTP importer. Anyone holding it can check metadata with `HEAD` and redeem it with one full `GET` without a bearer header. Range requests receive the full attachment. A GET that starts sending bytes spends the link even if the recipient disconnects. Links expire in five minutes and become invalid after deletion, logout or a restart of either process. The adapter holds up to 128 pending links and serves up to two downloads at a time. Prepare a new link if the previous one expired or was spent. Preparation can ask your phone to recover an expired WhatsApp CDN URL.
-- **Import.** Call `send_file_from_url(recipient, source_url, caption?, view_once?, mark_chat_read?)` with a direct HTTPS download URL. Use exact approved DNS hosts on port 443. Every redirect must meet the same rules and resolve only to public addresses. The limit is three redirects, 30 seconds for the fetch, 32 MiB per attachment and two concurrent imports. The daemon reserves each send through the normal rate limiter before any source request. It stages files privately under its media root and clears any interrupted uploads for that store on restart. If a send is interrupted, check the chat before trying again. The tool is available when a source-host list is configured and `serve` permits sends. If you start the adapter in read-only mode, restart it after enabling sends. Omit `-source-hosts` for an export-only adapter.
+#### Give a client a download link
+
+Call `create_media_link(chat_jid, message_id)` with IDs from `list_messages`. It returns `url`, `expires_at`, `filename` and `size` in bytes. Preparing the link may ask your phone to recover an expired WhatsApp CDN URL.
+
+Give the URL only to the intended importer. Anyone with it can check metadata with `HEAD` or download with `GET` without a bearer token. A range request returns the full attachment. Once a `GET` starts sending bytes, it spends the link, even if the client disconnects.
+
+Create a new link if the old one expires or has been spent. Links last five minutes. Deletion, logout or restarting either process also invalidates them. The adapter allows 128 pending links and two simultaneous downloads.
+
+#### Send an attachment from a URL
+
+Call `send_file_from_url(recipient, source_url, caption?, view_once?, mark_chat_read?)` with a direct HTTPS download URL. The host must match an approved DNS name exactly and use port 443. Each redirect must meet the same rules. All addresses must be public.
+
+The adapter allows three redirects, 30 seconds per fetch, 32 MiB per attachment and two concurrent imports. The daemon charges the send rate limit before the adapter contacts the source. It stages files under its media root and clears interrupted uploads for that store on restart.
+
+If a send stops part-way through, check the chat before trying again. The tool requires approved source hosts and a daemon that permits sends. Restart an adapter started in read-only mode after enabling sends. Omit `-source-hosts` if clients only need download links.
 
 ## Tools
 
-The default set is 45 tools grouped by purpose. `-enable-labels` adds four read-only WhatsApp Business tools (49 total).
-
 ### Tool availability by mode
+
+These counts apply to `serve` without a chat allowlist. The transfer adapter has a separate endpoint and tool catalogue.
 
 | Mode | Labels off | Labels on |
 |---|---|---|
@@ -161,7 +167,7 @@ The default set is 45 tools grouped by purpose. `-enable-labels` adds four read-
 | Read-only (`serve -read-only`) | 16 tools | 20 tools |
 
 - `transcribe_audio` is always advertised in full-access mode but works only when `WHATSAPP_MCP_TRANSCRIBE_URL` is set. It is excluded from read-only mode because it uploads private audio to another service.
-- Read-only mode removes tools that send messages, mark messages read, publish presence or change the WhatsApp account. It still allows network access, media downloads, history requests, writes to the local cache (including label syncs), MCP resources, and the operator pairing and reset actions on `/pair`. It is not a network-isolation mode: cached queries work while disconnected, but live operations need a connection. A client can still read any cached data.
+- Read-only mode removes tools that send messages, mark them read, publish presence or change the WhatsApp account. It does not prevent network access. A client can still read permitted cached data and media resources, download files and request history. Downloads, history and label syncs can write to the local cache. Read-only mode alone does not disable pairing or reset at `/pair`.
 
 ### Read / query
 
@@ -305,7 +311,7 @@ Global flags go **before** the subcommand: `./bin/whatsapp-mcp -store /path/to/s
 - `-addr host:port` (env `WHATSAPP_MCP_ADDR`, default `127.0.0.1:8765`).
 - `-allow-remote`: bind a non-loopback address. Requires `WHATSAPP_MCP_TOKEN`, a bearer token for `/mcp` and `/pair/*`; `serve` exits without it. The flag enables the bind but does not configure TLS. When exposing the daemon beyond loopback, use an HTTPS reverse proxy and keep the daemon's upstream on loopback HTTP.
 - `-read-only` (env `WHATSAPP_MCP_READ_ONLY=1`): see [Tool availability by mode](#tool-availability-by-mode). `get_status` reports `read_only`, and MCP instructions report the mode. `-read-only=false` overrides an enabled environment setting; invalid environment values stop startup rather than silently enabling mutation tools.
-- `-allowed-chats` (env `WHATSAPP_MCP_ALLOWED_CHATS`): restrict every tool and media resource to a fixed list of chats — comma-separated phone numbers (digits), individual JIDs, LIDs or group JIDs. Each direct chat matches in both its phone-number and LID form. List and search tools return only these chats, tools that target another chat are refused, and account-wide tools (blocklist, privacy, status message, presence, create or join groups, labels) are removed. Unreviewed tools fail closed. The local cache still stores every chat; the restriction applies to what MCP clients can see and do. Pair the device before starting this mode: `/pair`, pairing status and automatic re-pairing are disabled, including after logout. Group discovery lists only permitted groups. Messages show sender identifiers without looking up private contact names. Backfill uses a single verified cached chat address and refuses ambiguous anchors. Group participant updates never send fallback direct invitations. Sender JIDs supplied to reply, reaction or read operations must also be allowed. A supplied list must contain at least one valid chat. Cannot be combined with `-transfer-addr`.
+- `-allowed-chats` (env `WHATSAPP_MCP_ALLOWED_CHATS`): restrict tool calls and media reads to the [permitted chats](#restrict-access-to-chats).
 - `-enable-labels` (env `WHATSAPP_MCP_LABELS=1`, default off): enable WhatsApp Business label event capture, one-time initial sync, and four read-only label tools. The flag is set before connecting; it is not changed during a live sync.
 - `-full-history` (env `WHATSAPP_MCP_FULL_HISTORY`): ask for a full history sync when pairing through `/pair`. Also accepted by `login` (see [Full history at pairing](#full-history-at-pairing)).
 - `-enable-link-previews` (env `WHATSAPP_MCP_LINK_PREVIEWS=1`, default off): attach link preview cards to `send_message` text; see [Link previews](#link-previews).
@@ -332,13 +338,21 @@ For an archive or summarisation client, start with the explicit read-only mode:
 ./bin/whatsapp-mcp serve -read-only
 ```
 
+### Restrict access to chats
+
+Pair the account first. Give `-allowed-chats` a comma-separated list of phone numbers (digits), individual JIDs, LIDs or group JIDs. A supplied list must contain at least one valid chat. You cannot combine this mode with `-transfer-addr`.
+
+- **What clients can read:** list and search tools return only permitted chats, including known phone-number and LID aliases. Group discovery lists only permitted groups. Messages show sender identifiers, not names from the private address book. The daemon still caches all chats.
+- **What clients can do:** the daemon refuses other targets. Sender JIDs in replies, reactions and read requests must also be allowed. Backfill requires one verified cached chat address; it refuses ambiguous anchors. Group updates never send fallback direct invitations.
+- **What clients cannot use:** account-wide tools, including blocklist, privacy, presence, status-message, group creation, group joining and labels. Unreviewed tools are unavailable. The daemon disables `/pair`, `pairing_status` and automatic re-pairing, even after logout.
+
 ### Link previews
 
 Off by default: `send_message` sends plain text and fetches nothing. With `-enable-link-previews`, a `send_message` whose text contains an http(s) URL gets a preview card, as on a phone. The daemon fetches the first URL with the User-Agent `whatsapp-mcp link preview`, reads `og:title`, `og:description` and `og:image` (falling back to `<title>` and the meta description) and sends the text with the title, description and a JPEG thumbnail about 100 px wide. YouTube cards are marked as video previews. Short links that redirect across sites, including some `youtu.be` links, are sent as plain text.
 
-- The page and the image share a 5-second budget, each response is capped at 1 MiB, and at most 3 same-origin redirects are followed without a Referer header. Cross-origin redirects and URLs containing userinfo are refused. No cookies or proxy settings are used.
-- Every connection, including each redirect, must resolve to a public address, by the same check as `send_file_from_url`, so the daemon cannot be used to reach the local network.
-- Any failure sends the plain text unchanged. A missing or undecodable image (only JPEG, PNG and GIF are decoded) still sends the card without a thumbnail.
+- The daemon has five seconds to fetch the page and image. Each response must fit within 1 MiB. The daemon follows at most three same-origin redirects and sends no `Referer` header. It refuses cross-origin redirects and URLs with credentials. It uses no cookies or proxy settings.
+- The daemon checks the destination address when it connects, including after a redirect. It refuses non-public addresses.
+- If the page fetch fails, the daemon sends the plain text unchanged. If only the image fails, it sends the card without a thumbnail. It decodes JPEG, PNG and GIF images.
 - Both the linked site and any separate public thumbnail host chosen by that site see the daemon's IP address. The linked site receives the full request path and query, including any access token. Avoid previews for sensitive or single-use links. With previews enabled, `link_preview: false` sends one message without fetching.
 
 ## Sending and receiving files
@@ -348,7 +362,9 @@ Off by default: `send_message` sends plain text and fetches nothing. With `-enab
 - **Sending:** `send_file` and `send_audio_message` take a `media_path` under the root. To send a sticker, call `send_file` with `as_sticker: true` and a static 512 × 512 `.webp` file up to 100 KiB. Leave `caption` empty and `view_once` false. `as_sticker` defaults to false, so a WebP file normally sends as an image.
 - **Receiving:** Stickers appear as `sticker` media in message listings and can be downloaded as WebP. `download_media` caches to `<store>/<chat_jid>/<hex(message_id)>/<safe_filename>` (checked against the stored size and SHA-256). An optional `output_path` also writes a separate copy under the root. An existing file there is never replaced: the call succeeds without downloading again if that file already holds this media, and fails otherwise.
 - **MCP resource:** `whatsapp://media/{chat_jid}/{message_id}` returns up to 5 MiB of media bytes over MCP, downloading (and, for expired links, asking your phone to re-upload) when needed. Percent-encode the chat JID, including `@` as `%40`. It is available in read-only mode. Use `download_media` with `output_path` for larger files.
-- **Expired media links:** media links from history sync carry a signed expiry and usually fail with HTTP 403 by the time you ask. `download_media` (and reads of the `whatsapp://media/…` resource) then asks the account's own phone to re-upload the file (WhatsApp's media retry receipt, the same request WhatsApp Web sends), waits up to 30 seconds for the answer, and downloads once more. The link is saved only after whatsmeow decrypts the payload and its size and SHA-256 match the cached message. This explicit recovery also works in read-only mode; the request goes only to your own phone, with no notification to the sender or chat. The phone must be online; media it has deleted cannot be recovered. This happens only for the message you asked for, never in bulk.
+- **Expired media links:** if the CDN returns HTTP 403, 404 or 410, `download_media` and `whatsapp://media/…` can request a fresh link from your phone. The daemon waits up to 30 seconds and tries the download once more. It saves the link only after the decrypted file matches the cached size and SHA-256.
+
+Recovery works in read-only mode and only for the message you requested. It does not notify the sender or the chat. Your phone must be online and must still have the file.
 
 Paths outside the root, including symlinks that resolve outside it, are rejected. Anything inside the root is readable and writable by the tools, so keep secrets out.
 
@@ -402,8 +418,8 @@ The cache follows edits and deletions, whether they arrive live, in history sync
 
 - **Edits** replace the cached text (or media caption) and keep the message's ID and timestamp. `list_messages` marks the row `[edited]` and searches match the new text.
 - **Deletions for everyone** mark the row deleted and record when: `list_messages` shows `[deleted <time> UTC]` before the text, and `get_message_context` adds `revoked: true` and `revoked_at`. The cache never removes the message: its text, media fields, poll data and any downloaded copy are kept, and it still matches searches.
-- Only the original sender's edits and deletions are applied; a deletion of someone else's message is applied only in a group, from an admin. Edits and deletions of messages that are not cached are ignored.
-- `list_messages` cursors are positional (the normalised timestamp key plus the message ID), not offsets: pass the `next_cursor` line of a previous response back as `cursor` to continue. An edit keeps both ordering fields and a deletion never removes the row, so an issued cursor survives edits and deletions; messages arriving mid-walk can neither duplicate nor skip results.
+- The cache accepts edits and revokes from the original sender. In a group, an admin can also revoke another member’s message. If the original is not in the cache, there is no row to update.
+- To continue a `list_messages` page, pass its `next_cursor` value as `cursor`. The cursor records a position by timestamp, message ID and chat JID, not an offset. Edits and revokes do not change that position.
 
 - **Deletions for me** use `delete_message` with `scope: for_me` and apply to the paired account only. The cache keeps the original row, downloaded media and transcript, and hides the message from MCP reads. If a direct-chat deletion could match a message ID under the other PN/LID namespace, the cache hides that candidate too to protect deleted content.
 - Leaving out `scope` preserves the original delete-for-everyone response. Explicit scopes report `sent`, `refused`, or `unknown`. For an unknown outcome, check WhatsApp before retrying.
@@ -416,16 +432,22 @@ Encrypted poll votes received through history sync are saved until the poll and 
 
 A file lock on `store/.lock` allows one `serve` or `login` process per store. Multiple MCP clients can share that daemon and its WhatsApp session.
 
-For monitoring, `GET /healthz` returns `200 {"ok":true}` while the HTTP server is alive. `GET /readyz` returns `200 {"ready":true}` only while paired and connected, or `503 {"ready":false}` otherwise (not paired, or disconnected). Both are unauthenticated, even with `-allow-remote`, and expose no account identifiers; restrict network access to the listener as needed. `get_status` also reports `connection_state` and `connection_state_since`, including logged-out, replaced, outdated, temporary-ban and connection-failure events. A keepalive timeout is reported until restored or disconnected; it does not itself mean the socket has closed.
+Use `/readyz` to check whether the daemon can use WhatsApp. Use `/healthz` to check whether the HTTP server is running.
+
+- `GET /readyz` returns `200 {"ready":true}` when the device is paired and connected. Otherwise it returns `503 {"ready":false}`.
+- `GET /healthz` returns `200 {"ok":true}` while the HTTP server is running.
+- Neither probe requires authentication, even with `-allow-remote`. They return no account identifiers. Limit network access to the listener if necessary.
+
+For diagnosis, call `get_status`. Its `connection_state` and `connection_state_since` distinguish logout, session replacement, an outdated client, a temporary ban and a failed connection. A keepalive timeout alone does not mean the socket closed. It remains the reported state until the connection recovers or disconnects.
 
 Run `whatsapp-mcp healthcheck` to probe readiness without curl. It uses `WHATSAPP_MCP_ADDR` or `127.0.0.1:8765`; `healthcheck -addr 127.0.0.1:PORT` overrides either. Only loopback and wildcard bind addresses are accepted, and wildcard addresses are probed via loopback. Exit status is 0 for ready, 1 for unavailable or unready, and 2 for invalid arguments. It never opens the store or sends a bearer token.
 
-| Option | How |
-|---|---|
-| macOS launchd | Copy `docs/launchd/com.sealjay.whatsapp-mcp.plist` to `~/Library/LaunchAgents/`, replace `{{PATH_TO_REPO}}`, `{{STORE_DIR}}` and `{{HOME}}`, create the log directory (`mkdir -p ~/Library/Logs/whatsapp-mcp`), then `launchctl load` |
-| Linux systemd | Copy `docs/systemd/whatsapp-mcp.service` to `~/.config/systemd/user/`, fill `{{PATH_TO_REPO}}` and `{{STORE_DIR}}`, run `systemctl --user daemon-reload`, then `systemctl --user enable --now whatsapp-mcp` |
-| Claude Code hook | Copy `docs/hooks/setup.sh` to a location of your choice, set the binary and store paths, and register the script as a `SessionStart` hook in your client settings. Leave the shared daemon running when the editor closes. |
-| Manual | `./bin/whatsapp-mcp serve` |
+Choose one way to run the daemon:
+
+- **macOS:** follow the [launchd agent setup steps](docs/launchd/com.sealjay.whatsapp-mcp.plist).
+- **Linux:** follow the [systemd user service setup steps](docs/systemd/whatsapp-mcp.service).
+- **Claude Code:** set the binary and store paths in a copy of the [startup hook](docs/hooks/setup.sh). Register it as a `SessionStart` hook. Leave the shared daemon running when the editor closes.
+- **Manually:** run `./bin/whatsapp-mcp serve`.
 
 **Docker (local access).** The image (`debian:bookworm-slim` plus ffmpeg, a few hundred MB) runs `-store /home/app/store`; persist that volume. This example publishes the host port on loopback only; do not expose it directly on a public interface. For remote clients, use an HTTPS reverse proxy and keep the daemon on loopback HTTP. Pair with a one-off `login` container first, because `login` and a running `serve` cannot share the store lock:
 
@@ -444,7 +466,7 @@ The image includes a readiness `HEALTHCHECK`. Set `WHATSAPP_MCP_ADDR` to the sam
 
 ## Limitations
 
-- **Prompt-injection risk:** as with many MCP servers, this one is subject to [the lethal trifecta](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/). Prompt injection in incoming messages could lead to private data exfiltration, so treat the tool surface accordingly.
+- **Untrusted messages:** an incoming message can contain instructions intended for your assistant. Treat message text as data, not permission to send messages or disclose private information. See [how private data, untrusted content and network access interact](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/).
 - **Log redaction is obfuscation:** see [Debug logging](#debug-logging).
 - **Unauthenticated probes:** `/healthz` and `/readyz` need no token.
 - **Message gaps:** the cache holds only what WhatsApp delivered while `serve` was running or during a sync. It is not a complete archive. See [Running the daemon](#running-the-daemon).
@@ -455,7 +477,7 @@ The image includes a readiness `HEALTHCHECK`. Set `WHATSAPP_MCP_ADDR` to the sam
 
 ## Troubleshooting
 
-Work down this ladder:
+Check the connection before requesting history:
 
 1. Call `get_status`, or `GET /readyz` (`503` means not paired or disconnected), or run `whatsapp-mcp healthcheck`.
 2. If the daemon is unpaired, the logs hint at it and `/pair` shows a QR. Open `http://127.0.0.1:8765/pair` and scan it, or stop `serve` and run `./bin/whatsapp-mcp login`.
@@ -485,7 +507,13 @@ Do this only when nothing above works. It is not a routine fix.
 
 ### Debug logging
 
-By default, stderr logs redact JIDs to `…<last-4>`, summarise bodies, chat and contact names and filenames as `[<length>B: text|url|command]` and collapse media URLs to `<scheme>://<host>/…`. Logged errors keep their text, with phone-number digits masked and file paths (cache paths name the chat) dropped. Lines logged by whatsmeow itself keep their text with phone-number digits masked, so the JIDs and LIDs in them show only their last 5 digits (`****00123@s.whatsapp.net`), with or without `-debug`. To see content while debugging, run `./bin/whatsapp-mcp -debug serve` or set `WHATSAPP_MCP_DEBUG=1`. Even then, phone-number-shaped digits show only their last 5 (`+12025550123` → `****50123`). That is obfuscation, not anonymisation: someone who knows your contacts can still correlate them.
+Keep debug logs private. By default, the daemon writes the following to stderr:
+
+- JIDs appear as `…<last-4>`. Whatsmeow’s own log lines show the last five digits (`****00123@s.whatsapp.net`).
+- Message bodies, chat and contact names, and filenames appear as `[<length>B: text|url|command]`. Media URLs show only `<scheme>://<host>/…`.
+- Error text remains visible. The daemon masks phone-number digits and drops file paths because cache paths can identify the chat.
+
+Use `-debug` or set `WHATSAPP_MCP_DEBUG=1` only when you need message content for diagnosis. Debug logs still mask phone-number-shaped digits (`+12025550123` becomes `****50123`). Someone who knows your contacts can still recognise them.
 
 For Claude Desktop integration issues, see the [MCP troubleshooting guide](https://modelcontextprotocol.io/docs/2026-07-28/develop/connect-local-servers#troubleshooting).
 
@@ -495,7 +523,7 @@ The daemon owns the WhatsApp session and caches events in `messages.db`. The opt
 
 ## Development
 
-Run `make check` for the review suite. See [CONTRIBUTING.md](CONTRIBUTING.md#build-and-test) for individual checks, fixture guidance and intentional whatsmeow upgrades.
+Run `make check` for the review suite. See [how to build and test](CONTRIBUTING.md#build-and-test) for individual checks, fixture guidance and intentional whatsmeow upgrades.
 
 ## Acknowledgements
 
