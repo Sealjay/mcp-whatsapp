@@ -124,23 +124,22 @@ func ReadAudio(path string) ([]byte, error) {
 	return data, err
 }
 
-// Transcribe uploads the audio file at path to the service. language overrides
+// Transcribe uploads the already measured audio bytes to the service. language overrides
 // the configured default when non-empty.
-func Transcribe(ctx context.Context, cfg Config, path, language string) (Result, error) {
+func Transcribe(ctx context.Context, cfg Config, name string, data []byte, language string) (Result, error) {
 	endpoint, err := cfg.endpoint()
 	if err != nil {
 		return Result{}, err
 	}
-	data, err := ReadAudio(path)
-	if err != nil {
-		return Result{}, fmt.Errorf("transcription: read audio: %w", err)
+	if len(data) > maxAudioBytes {
+		return Result{}, errors.New("transcription audio exceeds 40 MiB")
 	}
 	if len(data) == 0 {
 		return Result{}, errors.New("transcription: audio file is empty")
 	}
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
-	fw, err := mw.CreateFormFile("file", filepath.Base(path))
+	fw, err := mw.CreateFormFile("file", filepath.Base(name))
 	if err != nil {
 		return Result{}, err
 	}

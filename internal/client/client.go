@@ -29,6 +29,7 @@ import (
 
 // Config configures a new Client.
 type Config struct {
+	Transcription    transcribe.Config
 	AdoptLegacyStore bool
 	StoreDir         string             // directory holding messages.db and whatsapp.db
 	Store            *store.Store       // initialized message store
@@ -84,7 +85,7 @@ type Client struct {
 	mediaRetryLIDs      wmstore.LIDStore
 	// Speech-to-text (see transcribe.go). transcribeFn is a test seam.
 	transcribeCfg   transcribe.Config
-	transcribeFn    func(ctx context.Context, cfg transcribe.Config, path, language string) (transcribe.Result, error)
+	transcribeFn    func(ctx context.Context, cfg transcribe.Config, name string, data []byte, language string) (transcribe.Result, error)
 	transcribeOnce  sync.Once
 	transcribeSlots chan struct{}
 	mediaOnce       sync.Once
@@ -160,8 +161,8 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	// If the directory already existed (e.g. from a legacy install) tighten
 	// it now. Chmod is a no-op when the mode already matches, and best-effort
 	// so network/ephemeral mounts (Azure Files SMB, ACA EmptyDir) that reject
-	// chmod with EPERM don't abort startup — see store.ChmodBestEffort.
-	if err := store.ChmodBestEffort(cfg.StoreDir, 0o700); err != nil {
+	// chmod with EPERM don't abort startup — see security.ChmodBestEffort.
+	if err := security.ChmodBestEffort(cfg.StoreDir, 0o700); err != nil {
 		return nil, fmt.Errorf("chmod store dir: %w", err)
 	}
 
@@ -178,8 +179,8 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		}
 	}()
 	// whatsmeow creates whatsapp.db with the process umask; force 0600
-	// (best-effort — see store.ChmodBestEffort for the network-mount rationale).
-	if err := store.ChmodBestEffort(waPath, 0o600); err != nil {
+	// (best-effort — see security.ChmodBestEffort for the network-mount rationale).
+	if err := security.ChmodBestEffort(waPath, 0o600); err != nil {
 		return nil, fmt.Errorf("chmod whatsapp.db: %w", err)
 	}
 
@@ -233,7 +234,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		limiter:          limiter,
 		labelsEnabled:    cfg.LabelsEnabled,
 		status:           ConnectionStatus{State: "disconnected", Since: time.Now().UTC()},
-		transcribeCfg:    transcribe.ConfigFromEnv(),
+		transcribeCfg:    cfg.Transcription,
 	}
 	if cfg.LinkPreviewsEnabled {
 		c.linkPreview = newLinkPreviewer(security.IsPublicAddr)
@@ -507,7 +508,7 @@ func (c *Client) PairPhoneLogin(ctx context.Context, phone string, codeOut io.Wr
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(codeOut, "\nEnter this code in WhatsApp (Settings → Linked Devices → Link a Device → Link with phone number instead): %s\n", FormatPairingCode(code))
+	fmt.Fprintf(codeOut, "\nEnter this code in WhatsApp (Settings → Linked Devices → Link a Device → Link with phone number instead): %s\n", formatPairingCode(code))
 
 	for {
 		select {

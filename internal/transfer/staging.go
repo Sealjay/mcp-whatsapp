@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/sealjay/mcp-whatsapp/internal/store"
+	"github.com/sealjay/mcp-whatsapp/internal/security"
 )
 
 const uploadStagePrefix = "upload-"
@@ -33,7 +33,7 @@ func PrepareUploadStaging(mediaRoot, storeDir string) (string, error) {
 	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
 		return "", errors.New("transfer staging path must be a directory")
 	}
-	if err := store.ChmodBestEffort(dir, 0o700); err != nil {
+	if err := security.ChmodBestEffort(dir, 0o700); err != nil {
 		return "", err
 	}
 	root, err := os.OpenRoot(dir)

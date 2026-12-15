@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/transcribe"
+
 	"context"
 	"errors"
 	"flag"
@@ -160,6 +162,7 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	defer st.Close()
 
 	c, err := client.New(ctx, client.Config{
+		Transcription:       transcribe.ConfigFromEnv(),
 		StoreDir:            storeDir,
 		Store:               st,
 		Logger:              client.NewStderrLogger("Client", "INFO", false),

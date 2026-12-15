@@ -39,6 +39,8 @@ type SendMediaOptions struct {
 	// linkPreview asks a text send (no MediaPath) to attach a link preview;
 	// only Send sets it.
 	linkPreview bool
+	// Converted voice data is produced from an allowlisted input, never a caller-supplied temp path.
+	convertedVoice []byte
 }
 
 // Send sends a text message. When linkPreview is true and the daemon has
@@ -52,6 +54,32 @@ func (c *Client) Send(ctx context.Context, recipient, message string, linkPrevie
 func (c *Client) SendMediaWithOptions(ctx context.Context, opts SendMediaOptions) SendResult {
 	opts.linkPreview = false
 	return c.send(ctx, opts)
+}
+
+// SendVoiceNote confines the caller's input before conversion. Only bytes read
+// from the converter's own output cross the boundary, never an unchecked path.
+func (c *Client) SendVoiceNote(ctx context.Context, recipient, path string, viewOnce bool) (SendResult, error) {
+	safe, err := c.ValidateMediaPath(path)
+	if err != nil {
+		return SendResult{}, err
+	}
+	if safe == "" {
+		return SendResult{}, fmt.Errorf("media_path is required")
+	}
+	opts := SendMediaOptions{Recipient: recipient, MediaPath: safe, ViewOnce: viewOnce}
+	if !strings.HasSuffix(strings.ToLower(safe), ".ogg") {
+		output, err := media.ConvertToOpusOgg(ctx, safe)
+		if err != nil {
+			return SendResult{}, fmt.Errorf("audio conversion failed: %w (install ffmpeg, or call send_file for raw audio)", err)
+		}
+		defer os.Remove(output)
+		opts.convertedVoice, err = os.ReadFile(output)
+		if err != nil {
+			return SendResult{}, err
+		}
+		opts.MediaPath = output
+	}
+	return c.send(ctx, opts), nil
 }
 
 // send is the unified implementation shared by Send and SendMediaWithOptions.
@@ -98,7 +126,7 @@ func (c *Client) sendPrepared(ctx context.Context, wa *whatsmeow.Client, recipie
 		}
 		msg.StickerMessage = sticker
 	} else if opts.MediaPath != "" {
-		if err := c.attachMedia(ctx, wa, msg, opts.MediaPath, opts.Caption, opts.ViewOnce); err != nil {
+		if err := c.attachMedia(ctx, wa, msg, opts); err != nil {
 			if transfer {
 				return SendResult{Message: "Could not prepare or upload the attachment to WhatsApp"}
 			}
@@ -306,18 +334,21 @@ func parseRecipient(recipient string) (types.JID, error) {
 // When viewOnce is true, the resulting Image/Video/Audio submessage is flagged
 // as view-once. DocumentMessage has no view-once support in WhatsApp clients,
 // so the flag is silently ignored for documents.
-func (c *Client) attachMedia(ctx context.Context, wa *whatsmeow.Client, msg *waProto.Message, mediaPath, caption string, viewOnce bool) error {
-	safePath, err := c.ValidateMediaPath(mediaPath)
-	if err != nil {
-		return fmt.Errorf("media_path rejected: %w", err)
+func (c *Client) attachMedia(ctx context.Context, wa *whatsmeow.Client, msg *waProto.Message, opts SendMediaOptions) error {
+	mediaPath, caption, viewOnce := opts.MediaPath, opts.Caption, opts.ViewOnce
+	mediaData := opts.convertedVoice
+	if mediaData == nil {
+		safePath, err := c.ValidateMediaPath(mediaPath)
+		if err != nil {
+			return fmt.Errorf("media_path rejected: %w", err)
+		}
+		mediaPath = safePath
+		mediaData, err = os.ReadFile(mediaPath)
+		if err != nil {
+			return fmt.Errorf("read media file: %w", err)
+		}
 	}
-	mediaData, err := os.ReadFile(safePath)
-	if err != nil {
-		return fmt.Errorf("read media file: %w", err)
-	}
-
-	mediaType, mimeType := mediaTypeFromExt(safePath)
-
+	mediaType, mimeType := mediaTypeFromExt(mediaPath)
 	resp, err := wa.Upload(ctx, mediaData, mediaType)
 	if err != nil {
 		return fmt.Errorf("Error uploading media: %v", err)

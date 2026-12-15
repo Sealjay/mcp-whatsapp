@@ -66,7 +66,11 @@ func (c *Client) TranscribeAudio(ctx context.Context, messageID, chatJID, langua
 	if dl.MediaType != "audio" {
 		return nil, false, fmt.Errorf("message is %q media, not audio", dl.MediaType)
 	}
-	if err := c.checkAudioDuration(dl.Path); err != nil {
+	data, err := transcribe.ReadAudio(dl.Path)
+	if err != nil {
+		return nil, false, fmt.Errorf("read audio: %w", err)
+	}
+	if err := c.checkAudioDuration(data); err != nil {
 		return nil, false, err
 	}
 
@@ -77,7 +81,7 @@ func (c *Client) TranscribeAudio(ctx context.Context, messageID, chatJID, langua
 	if err := c.refuseDeletedForMe(ctx, messageID, chatJID); err != nil {
 		return nil, false, err
 	}
-	res, err := fn(ctx, c.transcribeCfg, dl.Path, language)
+	res, err := fn(ctx, c.transcribeCfg, dl.Path, data, language)
 	if err != nil {
 		return nil, false, err
 	}
@@ -105,11 +109,7 @@ func (c *Client) TranscribeAudio(ctx context.Context, messageID, chatJID, langua
 // checkAudioDuration rejects voice notes longer than the configured limit
 // before they are uploaded. Only Ogg/Opus (what WhatsApp voice notes use) can be
 // measured here; other formats are left to the service's own limit.
-func (c *Client) checkAudioDuration(path string) error {
-	data, err := transcribe.ReadAudio(path)
-	if err != nil {
-		return fmt.Errorf("read audio: %w", err)
-	}
+func (c *Client) checkAudioDuration(data []byte) error {
 	if !bytes.HasPrefix(data, []byte("OggS")) {
 		return nil // Other formats use the service's duration limit.
 	}

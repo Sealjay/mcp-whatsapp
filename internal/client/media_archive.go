@@ -1,6 +1,8 @@
 package client
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/security"
+
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -89,7 +91,7 @@ func (c *Client) StartMediaArchive(parent context.Context, cfg MediaArchiveConfi
 	if info, err := os.Lstat(stageDir); err != nil || !info.IsDir() {
 		return nil, errors.New("archive staging path must be a directory")
 	}
-	if err := store.ChmodBestEffort(stageDir, 0o700); err != nil {
+	if err := security.ChmodBestEffort(stageDir, 0o700); err != nil {
 		return nil, fmt.Errorf("protect archive staging directory: %w", err)
 	}
 	if err := c.store.DiscardIncompleteMediaArchiveBatches(parent); err != nil {

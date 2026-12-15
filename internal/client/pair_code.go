@@ -40,9 +40,9 @@ func (c *Client) PairPhone(ctx context.Context, phone string) (string, error) {
 	return code, nil
 }
 
-// FormatPairingCode renders an 8-character pairing code the way the WhatsApp
+// formatPairingCode renders an 8-character pairing code the way the WhatsApp
 // app displays it: four characters, a dash, four characters.
-func FormatPairingCode(code string) string {
+func formatPairingCode(code string) string {
 	code = strings.TrimSpace(code)
 	if len(code) != 8 {
 		return code

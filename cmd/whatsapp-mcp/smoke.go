@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/transcribe"
+
 	"context"
 	"flag"
 	"fmt"
@@ -35,10 +37,11 @@ func runSmoke(storeDir string, redactor *security.Redactor, args []string) int {
 	defer st.Close()
 
 	c, err := client.New(ctx, client.Config{
-		StoreDir: storeDir,
-		Store:    st,
-		Logger:   client.NewStderrLogger("Smoke", "WARN", false),
-		Redactor: redactor,
+		Transcription: transcribe.ConfigFromEnv(),
+		StoreDir:      storeDir,
+		Store:         st,
+		Logger:        client.NewStderrLogger("Smoke", "WARN", false),
+		Redactor:      redactor,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "init client: %v\n", err)

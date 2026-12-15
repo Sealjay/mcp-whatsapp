@@ -3,13 +3,10 @@ package mcp
 import (
 	"context"
 	"fmt"
-	"os"
-	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/sealjay/mcp-whatsapp/internal/client"
-	"github.com/sealjay/mcp-whatsapp/internal/media"
 )
 
 // registerSendTools wires outbound-message tools: send_message, send_file,
@@ -143,24 +140,10 @@ func (s *Server) registerSendAudioMessage() {
 			return mcp.NewToolResultError("recipient and media_path are required"), nil
 		}
 		ctx = withRateLimitOverride(ctx, req)
-		safePath, err := s.client.ValidateMediaPath(a.MediaPath)
+		r, err := s.client.SendVoiceNote(ctx, a.Recipient, a.MediaPath, a.ViewOnce)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		path := safePath
-		if !strings.HasSuffix(strings.ToLower(path), ".ogg") {
-			converted, err := media.ConvertToOpusOgg(ctx, path)
-			if err != nil {
-				return mcp.NewToolResultError(fmt.Sprintf("audio conversion failed: %v (install ffmpeg, or call send_file for raw audio)", err)), nil
-			}
-			defer os.Remove(converted)
-			path = converted
-		}
-		r := s.client.SendMediaWithOptions(ctx, client.SendMediaOptions{
-			Recipient: a.Recipient,
-			MediaPath: path,
-			ViewOnce:  a.ViewOnce,
-		})
 		s.maybeMarkChatRead(ctx, r, a.Recipient, a.MarkChatRead)
 		return resultJSON(r)
 	}))
