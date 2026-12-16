@@ -28,6 +28,8 @@ jobs:
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: go mod download
+      - name: Check Go module files are tidy
+        run: go mod tidy -diff
       - name: Lint, race and coverage tests, HTTP e2e, smoke and API parity
         run: make check
       - run: go build ./...
