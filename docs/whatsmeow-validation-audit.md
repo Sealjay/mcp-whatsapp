@@ -1,8 +1,8 @@
-# Validation against whatsmeow `f669d7f55764`
+# Historical audit of whatsmeow `f669d7f55764`
 
-This audit covers the pairing, reconnect, media, identity, poll and app-state paths prior to archiving and transfer ([#153]). The local baseline is [`a59de93`][baseline]. The SDK links refer to the exact [revision pinned in `go.mod`][pin]. Each row identifies where a check runs and what would change if the SDK alone handled it.
+This audit records the findings for [local revision `a59de93`][baseline] and its [pinned SDK revision][pin]. It predates media archiving and transfer ([issue #153][#153]). Use the [current feature map](../AGENTS.md#feature-implementation-map) for the code as it stands today.
 
-Two unreachable failure branches can be removed. The constructor and the history request builder always return a populated pointer on normal return. The other checks below carry daemon policy, validate local state or preserve the caller's recovery options.
+At that revision, the constructor and history request builder always returned a populated pointer on normal return. The audit recommended removing those two unreachable checks. The tables record why other checks belonged in the daemon.
 
 ## Pairing and reconnect
 

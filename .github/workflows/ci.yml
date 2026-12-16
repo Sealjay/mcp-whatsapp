@@ -28,23 +28,9 @@ jobs:
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: go mod download
-      - name: gofmt
-        run: |
-          diff=$(gofmt -l .)
-          if [ -n "$diff" ]; then
-            echo "gofmt differences:"
-            echo "$diff"
-            gofmt -d .
-            exit 1
-          fi
-      - run: go vet ./...
-      - run: go test -race -coverprofile=cover.out ./...
-      - run: go tool cover -func=cover.out | tail -1
+      - name: Lint, race and coverage tests, HTTP e2e, smoke and API parity
+        run: make check
       - run: go build ./...
-      - name: mdtest parity grep
-        # Fails if a whatsmeow method we call disappears upstream — an early
-        # signal that the API was removed or renamed.
-        run: bash ./scripts/mdtest-parity.sh
 
   upgrade-check:
     if: github.event_name == 'schedule'

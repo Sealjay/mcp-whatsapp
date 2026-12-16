@@ -1,10 +1,8 @@
 #!/bin/bash
 # whatsapp-mcp SessionStart hook for Claude Code.
 #
-# Place a copy in your project's .claude/hooks/setup.sh. On Claude Code
-# session start, this ensures the whatsapp-mcp daemon is listening on
-# 127.0.0.1:8765 (or $WHATSAPP_MCP_ADDR) and opens the pairing page in
-# your default browser if no valid session exists yet.
+# Set the binary and store paths before registering this SessionStart hook.
+# It checks for a listener on the configured port, not for a valid session.
 
 set -e
 
@@ -14,7 +12,7 @@ ADDR="${WHATSAPP_MCP_ADDR:-127.0.0.1:8765}"
 LOG="${WHATSAPP_MCP_LOG:-/tmp/whatsapp-mcp.log}"
 DB="$STORE/whatsapp.db"
 
-# Already listening? No-op (idempotent; safe to run alongside launchd/systemd).
+# Leave any existing listener alone.
 if lsof -iTCP:"${ADDR##*:}" -sTCP:LISTEN -t >/dev/null 2>&1; then
     echo "whatsapp-mcp: already listening on $ADDR"
     exit 0
@@ -25,7 +23,7 @@ nohup "$BIN" -store "$STORE" serve -addr "$ADDR" >>"$LOG" 2>&1 &
 disown
 echo "whatsapp-mcp: started (pid $!) → $LOG"
 
-# Open pairing page if no session or session likely stale (~20 day rotation).
+# Offer the pairing page if the database is missing or its modification time passes the age check.
 if [ ! -f "$DB" ] || [ -n "$(find "$DB" -mtime +18 2>/dev/null)" ]; then
     sleep 1
     if command -v open >/dev/null 2>&1; then

@@ -1,6 +1,6 @@
 # mcp-whatsapp
 
-Single Go binary that runs as an HTTP MCP daemon (default `127.0.0.1:8765`) wrapping [whatsmeow](https://github.com/tulir/whatsmeow) to expose a personal WhatsApp account as MCP tools. `whatsapp-mcp serve` tracks WhatsApp events, caches messages locally, serves MCP at `/mcp`, and hosts the pairing UI at `/pair`. MCP clients connect over stateless Streamable HTTP (`server.WithStateLess(true)`; MCP 2026-07-28 and older revisions, no `Mcp-Session-Id`).
+`whatsapp-mcp serve` connects a personal WhatsApp account to MCP clients through [whatsmeow](https://github.com/tulir/whatsmeow). The daemon caches messages locally and listens on `127.0.0.1:8765` by default. It serves MCP at `/mcp` and the pairing page at `/pair`. Streamable HTTP is stateless (`server.WithStateLess(true)`): neither MCP 2026-07-28 nor older revisions receive a `Mcp-Session-Id`.
 
 ## Structure
 
@@ -34,14 +34,7 @@ The binary is `bin/whatsapp-mcp`. Data lives under `./store/` (override with `-s
 
 ## Testing
 
-```bash
-make test          # unit tests
-make test-race     # with -race
-make e2e           # spawn the binary and speak JSON-RPC over HTTP (both MCP eras; fails if a session ID is minted)
-make smoke         # boot-test without connecting to WhatsApp
-make vet           # go vet
-make lint          # go vet and verify gofmt
-```
+Run `make check` before requesting review of a cross-package refactor. For individual targets and what to verify when changing tools or storage, see [Build and test](CONTRIBUTING.md#build-and-test).
 
 Fixtures: `internal/store/testdata/seed.sql` seeds three chats and about twelve messages with direct/group, media, `is_from_me`, and LID-originated variants. Store tests use `openTestStore(t)` in `internal/store/testutil_test.go`. Keep tests isolated from a live WhatsApp account.
 
@@ -53,7 +46,7 @@ Check for an upstream update roughly every 30 days:
 make upgrade-check
 ```
 
-`.github/workflows/ci.yml` runs this weekly. Its `mdtest parity grep` step fails if a method called on `*whatsmeow.Client` disappears upstream. The pinned version is in `go.mod` (`go.mau.fi/whatsmeow`).
+`.github/workflows/ci.yml` runs this weekly. The `make parity` check in the test job fails if the pinned module loses a tracked whatsmeow API. The pinned version is in `go.mod` (`go.mau.fi/whatsmeow`).
 
 ## Feature implementation map
 
@@ -94,17 +87,13 @@ When adding or changing tool descriptions in `internal/mcp/tools*.go` or `intern
 - Use consistent terms: "message", "chat", "recipient", and "JID". Do not repeat what the schema already says.
 - Tool-level descriptions are full sentences ending with a period. Argument descriptions are sentence fragments without terminal punctuation.
 - Read-only local SQLite tools use `offlineSafePrefix`.
-- Avoid descriptions that merely restate a function name or omit side effects, reversibility, return shape, ID/JID guidance, or alternatives. For destructive actions, disclose permanence and whether the effect can be undone.
+- For destructive actions, say whether the user can undo the change.
 
 Keep `glama.json` valid against `https://glama.ai/mcp/schemas/server.json` and list the current maintainers. The existing `Sealjay` maintainer metadata matches the other local MCP servers; do not add fields or maintainers without a concrete reason.
 
 ## Git and pull requests
 
-- This repository has no `dev` branch. Start changes from `main` on a feature branch named `feat/<slug>` or `fix-<issue>`, using a worktree under `.claude/worktrees/`.
-- Open pull requests against `main`. Squash-merge after the required checks pass, then pull, push, and remove the merged branch and worktree. Do not create a `dev` branch.
-- Keep each pull request focused. Use conventional commit messages, consistent with the repository history.
-- Run the repository's relevant checks before asking to merge. `make lint` includes `go vet` and formatting; run `make test` for unit tests. Use `make test-race`, `make e2e`, or `make smoke` when the change affects those paths.
-- Do not merge or push changes to another contributor's branch without their explicit authorisation.
+Follow the [branch workflow](CONTRIBUTING.md#start-a-branch) and [pull request requirements](CONTRIBUTING.md#submit-a-pull-request). Run the checks for the affected code before asking for a merge.
 
 ## Versioning and releases
 
@@ -128,7 +117,7 @@ After the release changes have merged to `main`, cut a release from a clean, up-
 4. Create the GitHub release with generated notes, for example `github-account-route gh release create vX.Y.Z --generate-notes`.
 5. Report the version, release URL, and a one-line summary.
 
-Do not push feature work directly to `main`; the pull request flow above lands the release changes before tagging.
+Do not push feature work directly to `main`. Tag a release only after its pull request has merged.
 
 ## Language
 
