@@ -193,3 +193,33 @@ func (s *Store) MessageKeys(ctx context.Context, chatJID, id string) ([]MessageK
 	}
 	return keys, rows.Err()
 }
+
+// IsRemovedMessage reports whether message id in chatJID, or in that chat's
+// other PN/LID form, is known to be deleted: a cached row deleted for
+// everyone or for me, or a deletion-for-me marker for a message that was
+// never cached. A message the cache knows nothing about reports false.
+func (s *Store) IsRemovedMessage(ctx context.Context, chatJID, id string) (bool, error) {
+	forms, err := s.JIDForms(ctx, chatJID)
+	if err != nil {
+		return false, err
+	}
+	in := "(?" + strings.Repeat(", ?", len(forms)-1) + ")"
+	args := []any{id}
+	for _, form := range forms {
+		args = append(args, form)
+	}
+	args = append(args, id)
+	for _, form := range forms {
+		args = append(args, form)
+	}
+	var removed bool
+	err = s.db.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM messages WHERE id = ? AND chat_jid IN `+in+`
+		       AND (revoked_at IS NOT NULL OR NOT (`+visibleMessage+`)))
+		OR EXISTS(SELECT 1 FROM deleted_for_me WHERE message_id = ? AND chat_jid IN `+in+`)`,
+		args...).Scan(&removed)
+	if err != nil {
+		return false, fmt.Errorf("check removed message: %w", err)
+	}
+	return removed, nil
+}

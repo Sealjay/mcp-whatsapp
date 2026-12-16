@@ -124,11 +124,11 @@ func archivePrivate(evt *events.Message) bool {
 	return evt.IsEphemeral || evt.IsViewOnce ||
 		web.GetEphemeralDuration() != 0 || web.GetEphemeralStartTimestamp() != 0 ||
 		web.GetEphemeralExpirationTimestamp() != 0 || archiveMediaCleared(evt) ||
-		msg.GetMessageContextInfo().GetMessageAddOnDurationInSecs() != 0 ||
-		msg.GetImageMessage().GetViewOnce() || msg.GetImageMessage().GetContextInfo().GetExpiration() != 0 ||
-		msg.GetVideoMessage().GetViewOnce() || msg.GetVideoMessage().GetContextInfo().GetExpiration() != 0 ||
-		msg.GetAudioMessage().GetViewOnce() || msg.GetAudioMessage().GetContextInfo().GetExpiration() != 0 ||
-		msg.GetDocumentMessage().GetContextInfo().GetExpiration() != 0
+		messageHasExpiration(msg) ||
+		msg.GetViewOnceMessage() != nil || msg.GetViewOnceMessageV2() != nil || msg.GetViewOnceMessageV2Extension() != nil ||
+		msg.GetImageMessage().GetViewOnce() ||
+		msg.GetVideoMessage().GetViewOnce() ||
+		msg.GetAudioMessage().GetViewOnce()
 }
 
 func archiveMediaCleared(evt *events.Message) bool {

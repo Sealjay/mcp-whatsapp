@@ -223,3 +223,41 @@ func contextInfoPtr(msg *waProto.Message) **waProto.ContextInfo {
 		return nil
 	}
 }
+
+// messageHasExpiration reports whether msg (or an inner message wrapper,
+// including WhatsApp Business message types) carries disappearing-message
+// expiry settings.
+func messageHasExpiration(msg *waProto.Message) bool {
+	if msg == nil {
+		return false
+	}
+	if msg.GetMessageContextInfo().GetMessageAddOnDurationInSecs() != 0 || msg.GetEphemeralMessage() != nil {
+		return true
+	}
+	if inner := msg.GetDocumentWithCaptionMessage().GetMessage(); messageHasExpiration(inner) {
+		return true
+	}
+	if p := contextInfoPtr(msg); p != nil && (*p).GetExpiration() != 0 {
+		return true
+	}
+	return templateHasExpiration(msg.GetTemplateMessage()) ||
+		templateHasExpiration(msg.GetHighlyStructuredMessage().GetHydratedHsm()) ||
+		msg.GetInteractiveMessage().GetContextInfo().GetExpiration() != 0 ||
+		msg.GetButtonsMessage().GetContextInfo().GetExpiration() != 0 ||
+		msg.GetListMessage().GetContextInfo().GetExpiration() != 0 ||
+		msg.GetButtonsResponseMessage().GetContextInfo().GetExpiration() != 0 ||
+		msg.GetTemplateButtonReplyMessage().GetContextInfo().GetExpiration() != 0 ||
+		msg.GetInteractiveResponseMessage().GetContextInfo().GetExpiration() != 0 ||
+		msg.GetListResponseMessage().GetContextInfo().GetExpiration() != 0 ||
+		msg.GetGroupInviteMessage().GetContextInfo().GetExpiration() != 0 ||
+		msg.GetLocationMessage().GetContextInfo().GetExpiration() != 0 ||
+		msg.GetLiveLocationMessage().GetContextInfo().GetExpiration() != 0
+}
+
+func templateHasExpiration(tpl *waProto.TemplateMessage) bool {
+	if tpl == nil {
+		return false
+	}
+	return tpl.GetContextInfo().GetExpiration() != 0 ||
+		tpl.GetInteractiveMessageTemplate().GetContextInfo().GetExpiration() != 0
+}

@@ -72,6 +72,7 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 		LabelsEnabled:       cfg.labelsEnabled,
 		FullHistory:         cfg.fullHistory,
 		LinkPreviewsEnabled: cfg.linkPreviews,
+		Recovery:            client.RecoveryConfig{Chats: cfg.recoverChats},
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "init client: %v\n", err)
@@ -109,6 +110,9 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	}
 	if cfg.labelsEnabled {
 		fmt.Fprintln(os.Stderr, "WhatsApp Business label sync and tools are enabled")
+	}
+	if len(cfg.recoverChats) > 0 {
+		fmt.Fprintf(os.Stderr, "message recovery: unavailable messages in %d chat(s) are requested from the phone\n", len(cfg.recoverChats))
 	}
 	if cfg.linkPreviews {
 		fmt.Fprintln(os.Stderr, "Link previews are enabled: send_message fetches the first URL in its text")

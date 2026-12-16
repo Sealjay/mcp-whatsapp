@@ -97,6 +97,9 @@ func (c *Client) applyChange(ctx context.Context, chatJID string, chat types.JID
 		kind = "revoke"
 	}
 	id := ch.target.GetID()
+	if ch.revoke {
+		c.withdrawRecovery(id)
+	}
 	author, ok := c.changeAuthor(ctx, chat, who, ch)
 	if !ok {
 		c.log.Warnf("Ignoring %s of %s in %s: it deletes another sender's message and does not come from a group admin",
