@@ -14,7 +14,7 @@ import (
 type serveConfig struct {
 	addr, authToken, transferAddr, transferToken, mediaRoot, publicOrigin string
 	readOnly, labelsEnabled, linkPreviews, fullHistory                    bool
-	allowedChats                                                          []string
+	allowedChats, recoverChats                                            []string
 	archiveCfg                                                            client.MediaArchiveConfig
 }
 
@@ -45,6 +45,7 @@ func parseServeConfig(args []string) (serveConfig, error) {
 	fs.BoolVar(&cfg.readOnly, "read-only", cfg.readOnly, "exclude tools that send or mutate WhatsApp (env WHATSAPP_MCP_READ_ONLY)")
 	fs.BoolVar(&cfg.labelsEnabled, "enable-labels", cfg.labelsEnabled, "enable WhatsApp Business label sync and tools (env WHATSAPP_MCP_LABELS)")
 	allowedChatsRaw := fs.String("allowed-chats", os.Getenv("WHATSAPP_MCP_ALLOWED_CHATS"), "restrict all tools to these chats: comma-separated phone numbers, JIDs, LIDs or group JIDs (env WHATSAPP_MCP_ALLOWED_CHATS)")
+	recoverChatsRaw := fs.String("recover-chats", os.Getenv("WHATSAPP_MCP_RECOVER_CHATS"), "ask the phone to resend unavailable messages in these chats: comma-separated phone numbers, JIDs, LIDs or group JIDs (env WHATSAPP_MCP_RECOVER_CHATS)")
 	fs.BoolVar(&cfg.linkPreviews, "enable-link-previews", cfg.linkPreviews, "fetch a link preview for sent text that contains a URL (env WHATSAPP_MCP_LINK_PREVIEWS)")
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
@@ -61,6 +62,10 @@ func parseServeConfig(args []string) (serveConfig, error) {
 	})
 	if allowlistConfigured && len(cfg.allowedChats) == 0 {
 		return cfg, errors.New("-allowed-chats must contain at least one chat")
+	}
+	cfg.recoverChats, err = recoveryChats(*recoverChatsRaw, cfg.readOnly, cfg.allowedChats)
+	if err != nil {
+		return cfg, fmt.Errorf("-recover-chats: %v", err)
 	}
 	if len(cfg.allowedChats) > 0 && cfg.transferAddr != "" {
 		return cfg, errors.New("-allowed-chats cannot be combined with -transfer-addr: the transfer listener is not restricted to the allowlist")
@@ -100,4 +105,29 @@ func parseServeConfig(args []string) (serveConfig, error) {
 	cfg.mediaRoot = os.Getenv("WHATSAPP_MCP_MEDIA_ROOT")
 	cfg.publicOrigin = os.Getenv("WHATSAPP_MCP_PUBLIC_ORIGIN")
 	return cfg, nil
+}
+
+// recoveryChats parses -recover-chats. Recovery sends requests to the
+// account's phone, so it is refused in read-only mode, and with -allowed-chats
+// every recovery chat must also be allowed.
+func recoveryChats(raw string, readOnly bool, allowedChats []string) ([]string, error) {
+	chats, err := mcpsrv.ParseChatAllowlist(raw)
+	if err != nil || len(chats) == 0 {
+		return nil, err
+	}
+	if readOnly {
+		return nil, errors.New("cannot be combined with read-only mode: recovery sends requests to the phone")
+	}
+	if len(allowedChats) > 0 {
+		allowed := make(map[string]bool, len(allowedChats))
+		for _, chat := range allowedChats {
+			allowed[chat] = true
+		}
+		for _, chat := range chats {
+			if !allowed[chat] {
+				return nil, fmt.Errorf("chat %q is not in -allowed-chats", chat)
+			}
+		}
+	}
+	return chats, nil
 }

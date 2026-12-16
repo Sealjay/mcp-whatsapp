@@ -47,6 +47,9 @@ type Config struct {
 	// linkpreview.go): the first http(s) URL is fetched. Default false sends
 	// plain text and fetches nothing.
 	LinkPreviewsEnabled bool
+	// Recovery asks the phone to resend unavailable messages in the listed
+	// chats (see recovery.go). Empty = off.
+	Recovery RecoveryConfig
 }
 
 // Client wraps a whatsmeow.Client together with the message cache and logger.
@@ -76,6 +79,11 @@ type Client struct {
 	archive           *mediaArchive
 	// linkPreview builds link previews for text sends; nil disables them.
 	linkPreview *linkPreviewer
+	// recovery tracks requests for unavailable messages (see recovery.go);
+	// nil when recovery is off. recoveryID replaces wa.GenerateMessageID in
+	// tests.
+	recovery   *recoveryTracker
+	recoveryID func() types.MessageID
 }
 
 // newWAClient creates the whatsmeow client for device. whatsmeow logs through
@@ -207,6 +215,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		labelsEnabled:    cfg.LabelsEnabled,
 		status:           ConnectionStatus{State: "disconnected", Since: time.Now().UTC()},
 		speech:           transcriptionService{cfg: cfg.Transcription},
+		recovery:         newRecoveryTracker(cfg.Recovery),
 	}
 	if cfg.LinkPreviewsEnabled {
 		c.linkPreview = newLinkPreviewer(security.IsPublicAddr)
