@@ -1,6 +1,8 @@
 package client
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/mcp/render"
+
 	"context"
 	"strings"
 	"testing"
@@ -228,7 +230,7 @@ func TestHandleMessage_MediaCaptionStoredAndSearchable(t *testing.T) {
 	if got[0].MediaType != "image" || got[0].Content != "Receipt for the Lisbon hotel" {
 		t.Errorf("stored media_type=%q content=%q, want image with caption", got[0].MediaType, got[0].Content)
 	}
-	line := s.FormatMessage(ctx, got[0], false)
+	line := render.Message(got[0], false, nil)
 	if !strings.Contains(line, "[image - Message ID: caption-img-1 - Chat JID: "+chatJIDStr+"] Receipt for the Lisbon hotel") {
 		t.Errorf("formatted line = %q, want caption after the media marker", line)
 	}

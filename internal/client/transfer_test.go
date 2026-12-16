@@ -1,6 +1,8 @@
 package client
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/transfer/port"
+
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -30,7 +32,7 @@ func TestPrepareTransferMediaUsesAnOlderCacheRowAndRechecksVisibility(t *testing
 	if err := s.StoreChat(chat, "Test", now); err != nil {
 		t.Fatal(err)
 	}
-	makeGrant := func(id string) (PreparedTransferMedia, string) {
+	makeGrant := func(id string) (port.PreparedTransferMedia, string) {
 		t.Helper()
 		// Older cached rows did not require a direct path. The verified
 		// file can be exported even after the original URL disappears.
@@ -55,7 +57,7 @@ func TestPrepareTransferMediaUsesAnOlderCacheRowAndRechecksVisibility(t *testing
 		}
 		return grant, cache
 	}
-	assertUnavailable := func(g PreparedTransferMedia) {
+	assertUnavailable := func(g port.PreparedTransferMedia) {
 		t.Helper()
 		if g.Check(ctx) == nil {
 			t.Fatal("metadata still available")

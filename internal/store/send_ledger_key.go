@@ -1,6 +1,8 @@
 package store
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/security"
+
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -86,7 +88,7 @@ func readSendLedgerKey(path string) ([32]byte, error) {
 	if len(data) != len(key) {
 		return key, errors.New("send-ledger.key has an invalid length; refusing keyed sends")
 	}
-	if err := ChmodBestEffort(path, 0o600); err != nil {
+	if err := security.ChmodBestEffort(path, 0o600); err != nil {
 		return key, fmt.Errorf("chmod send ledger key: %w", err)
 	}
 	copy(key[:], data)

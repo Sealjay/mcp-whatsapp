@@ -169,7 +169,7 @@ func TestListChats_ParityAndEdgeCases(t *testing.T) {
 			t.Fatalf("order[%d] = %s, want %s", i, got[i].JID, jid)
 		}
 	}
-	if !got[0].IsGroup || got[0].LastMessage != "[edited] updated text" {
+	if !got[0].IsGroup || !got[0].LastEdited || got[0].LastMessage != "updated text" {
 		t.Fatalf("group chat = %+v", got[0])
 	}
 	if got[1].LastMessage != "tie-z" || !got[1].LastIsFromMe || got[1].LastSender != "447700000001" {

@@ -1,6 +1,8 @@
 package client
 
 import (
+	"time"
+
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -34,7 +36,7 @@ func TestSendWithClientMessageIDReplayDoesNoExternalWork(t *testing.T) {
 	c.limiter = ratelimit.New(ratelimit.DefaultConfig())
 	member := types.NewJID("447700900001", types.DefaultUserServer)
 	groupLookups, previews, reads := 0, 0, 0
-	c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
+	stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
 		groupLookups++
 		return &types.GroupInfo{
 			GroupName: types.GroupName{Name: "Synthetic group"}, AddressingMode: types.AddressingModePN,
@@ -47,9 +49,9 @@ func TestSendWithClientMessageIDReplayDoesNoExternalWork(t *testing.T) {
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = w.Write([]byte("<title>Synthetic preview</title>"))
 	}))
-	c.keyedMarkChatRead = func(context.Context, *whatsmeow.Client, string, int) (int, error) {
+	stub(c).markRead = func() error {
 		reads++
-		return 1, nil
+		return nil
 	}
 	ctx := context.Background()
 	const (
@@ -57,6 +59,7 @@ func TestSendWithClientMessageIDReplayDoesNoExternalWork(t *testing.T) {
 		body = "Thanks, @447700900001 https://events.example/meeting"
 		key  = "synthetic-send-1"
 	)
+	seedReadTarget(t, c, chat)
 	first := c.SendWithClientMessageID(ctx, chat, body, []string{member.String()}, true, true, key)
 	if !first.Success || first.Outcome != sendOutcomeConfirmed || first.ID == "" || len(*sent) != 1 {
 		t.Fatalf("first send: %+v; sends=%d", first, len(*sent))
@@ -95,7 +98,7 @@ func TestSendWithClientMessageIDUnknownIsNotRetried(t *testing.T) {
 	claimSendTestAccount(t, c)
 	count := 0
 	var sendID types.MessageID
-	c.waSend = func(_ context.Context, _ types.JID, _ *waProto.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+	stub(c).waSend = func(_ context.Context, _ types.JID, _ *waProto.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		count++
 		if len(extra) != 1 {
 			t.Fatal("keyed send did not pass SendRequestExtra")
@@ -126,9 +129,9 @@ func TestSendWithClientMessageIDRejectsInvalidKeyAndRetainsRefusal(t *testing.T)
 	if invalid.Outcome != sendOutcomeRefused || invalid.Message == "" || len(*sent) != 0 {
 		t.Fatalf("invalid key: %+v", invalid)
 	}
-	c.isConnected = func() bool { return false }
+	stub(c).isConnected = func() bool { return false }
 	first := c.SendWithClientMessageID(context.Background(), "447700000001", "hello", nil, false, false, "synthetic-refusal")
-	c.isConnected = func() bool { return true }
+	stub(c).isConnected = func() bool { return true }
 	replay := c.SendWithClientMessageID(context.Background(), "447700000001", "hello", nil, false, false, "synthetic-refusal")
 	if first.Outcome != sendOutcomeRefused || replay.Outcome != sendOutcomeRefused || len(*sent) != 0 {
 		t.Fatalf("first=%+v replay=%+v sends=%d", first, replay, len(*sent))
@@ -219,17 +222,18 @@ func TestKeyedSendRejectsReplacedKey(t *testing.T) {
 func TestKeyedCancellationAfterAcknowledgement(t *testing.T) {
 	c, sent := newOfflinePairedClient(t, nil)
 	claimSendTestAccount(t, c)
+	seedReadTarget(t, c, "447700000001@s.whatsapp.net")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	original := c.waSend
-	c.waSend = func(ctx context.Context, to types.JID, msg *waProto.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+	original := stub(c).waSend
+	stub(c).waSend = func(ctx context.Context, to types.JID, msg *waProto.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		resp, err := original(ctx, to, msg, extra...)
 		cancel()
 		return resp, err
 	}
-	c.keyedMarkChatRead = func(context.Context, *whatsmeow.Client, string, int) (int, error) {
+	stub(c).markRead = func() error {
 		t.Fatal("sent a read receipt after cancellation")
-		return 0, nil
+		return nil
 	}
 	send := func(ctx context.Context) SendResult {
 		return c.SendWithClientMessageID(ctx, "447700000001", "hello", nil, true, false, "ack-key")
@@ -240,5 +244,16 @@ func TestKeyedCancellationAfterAcknowledgement(t *testing.T) {
 	}
 	if m, err := c.store.GetMessageContext(t.Context(), first.ID, 0, 0); err != nil || m.Message.Content != "hello" {
 		t.Fatalf("acknowledged send missing: %+v %v", m, err)
+	}
+}
+
+func seedReadTarget(t *testing.T, c *Client, chat string) {
+	t.Helper()
+	now := time.Now()
+	if err := c.store.StoreChat(chat, "chat", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.StoreMessage(t.Context(), store.Message{ChatJID: chat, ID: "incoming", Content: "receipt target", Sender: "123", Timestamp: now}, nil, nil, nil, 0); err != nil {
+		t.Fatal(err)
 	}
 }

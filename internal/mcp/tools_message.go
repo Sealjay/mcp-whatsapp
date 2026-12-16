@@ -12,27 +12,15 @@ import (
 	"github.com/sealjay/mcp-whatsapp/internal/client"
 )
 
-// registerMessageTools wires message-mutation and history tools:
-// edit_message, delete_message, mark_read, mark_chat_read, request_sync,
-// download_media.
-func (s *Server) registerMessageTools() {
-	s.registerEditMessage()
-	s.registerDeleteMessage()
-	s.registerMarkRead()
-	s.registerMarkChatRead()
-	s.registerRequestSync()
-	s.registerDownloadMedia()
-}
-
 // -- edit_message -----------------------------------------------------------
 
 type editMessageArgs struct {
-	ChatJID   string `json:"chat_jid"`
+	targetArgs
 	MessageID string `json:"message_id"`
 	NewBody   string `json:"new_body"`
 }
 
-func (s *Server) registerEditMessage() {
+func (s *Server) editMessageTool() toolSpec {
 	tool := mcp.NewTool("edit_message",
 		mcp.WithDescription("Edit a previously-sent text message in place; recipients see the new body with an `edited` label and the cached row takes the new body. Only your own messages can be edited and only within WhatsApp's edit window (~15 minutes). Re-edit by calling again with another `new_body`; to remove the message entirely use delete_message (revoke). Returns the plain-text string `Message edited` on success."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
@@ -43,24 +31,23 @@ func (s *Server) registerEditMessage() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a editMessageArgs) (*mcp.CallToolResult, error) {
+	return scopedSpec(s, tool, fullAccess, "chat_jid", func(ctx context.Context, _ mcp.CallToolRequest, a editMessageArgs) (*mcp.CallToolResult, error) {
 		if err := s.client.EditMessage(ctx, a.ChatJID, a.MessageID, a.NewBody); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return mcp.NewToolResultText("Message edited"), nil
-	}))
+	})
 }
 
 // -- delete_message ---------------------------------------------------------
 
 type deleteMessageArgs struct {
-	ChatJID   string `json:"chat_jid"`
+	targetArgs
 	MessageID string `json:"message_id"`
-	SenderJID string `json:"sender_jid,omitempty"`
 	Scope     string `json:"scope,omitempty"`
 }
 
-func (s *Server) registerDeleteMessage() {
+func (s *Server) deleteMessageTool() toolSpec {
 	tool := mcp.NewTool("delete_message",
 		mcp.WithDescription("Delete a message for everyone or only for this account; neither can be undone. `for_everyone` (the default) revokes it, so participants see a `message was deleted` notice (your own messages, or any message as a group admin); `for_me` removes a cached message from your own devices through WhatsApp app state while other participants keep it, and hides it from this server's cache reads without removing the row. Use edit_message to correct text instead. Omitting scope returns plain text. An explicit scope returns JSON `{scope, chat_jid, message_id, outcome, reversible, message}`, where `outcome` is `sent` (WhatsApp accepted it), `refused` (nothing was sent) or `unknown` (the send call returned an error, so it may or may not have taken effect; check the phone instead of retrying), flagged as an error unless `sent`."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
@@ -72,7 +59,7 @@ func (s *Server) registerDeleteMessage() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(deleteMessageHandler(s.client.DeleteMessage, s.client.DeleteMessageWithScope)))
+	return scopedSpec(s, tool, fullAccess, "chat_jid", deleteMessageHandler(s.client.DeleteMessage, s.client.DeleteMessageWithScope))
 }
 
 func deleteMessageHandler(
@@ -98,12 +85,11 @@ func deleteMessageHandler(
 // -- mark_read --------------------------------------------------------------
 
 type markReadArgs struct {
-	ChatJID    string   `json:"chat_jid"`
+	targetArgs
 	MessageIDs []string `json:"message_ids"`
-	SenderJID  string   `json:"sender_jid,omitempty"`
 }
 
-func (s *Server) registerMarkRead() {
+func (s *Server) markReadTool() toolSpec {
 	tool := mcp.NewTool("mark_read",
 		mcp.WithDescription("Mark specific incoming messages as read, one sender per group call; use mark_chat_read for recent messages without selecting IDs. Senders may see the receipts and you cannot recall them. Returns `Marked N message(s) read in <chat_jid>`."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
@@ -114,7 +100,7 @@ func (s *Server) registerMarkRead() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a markReadArgs) (*mcp.CallToolResult, error) {
+	return scopedSpec(s, tool, fullAccess, "chat_jid", func(ctx context.Context, _ mcp.CallToolRequest, a markReadArgs) (*mcp.CallToolResult, error) {
 		if len(a.MessageIDs) == 0 {
 			return mcp.NewToolResultError("message_ids must not be empty"), nil
 		}
@@ -122,17 +108,17 @@ func (s *Server) registerMarkRead() {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return mcp.NewToolResultText(fmt.Sprintf("Marked %d message(s) read in %s", len(a.MessageIDs), a.ChatJID)), nil
-	}))
+	})
 }
 
 // -- mark_chat_read ---------------------------------------------------------
 
 type markChatReadArgs struct {
-	ChatJID string `json:"chat_jid"`
-	Limit   int    `json:"limit,omitempty"`
+	targetArgs
+	Limit int `json:"limit,omitempty"`
 }
 
-func (s *Server) registerMarkChatRead() {
+func (s *Server) markChatReadTool() toolSpec {
 	tool := mcp.NewTool("mark_chat_read",
 		mcp.WithDescription("Mark the latest cached incoming messages as read across senders (default 50); use mark_read for specific IDs. Older messages may stay unread and some senders may see receipts even if a later batch fails; you cannot recall receipts. Returns `Acked N message(s) in <chat_jid>`."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
@@ -142,7 +128,7 @@ func (s *Server) registerMarkChatRead() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a markChatReadArgs) (*mcp.CallToolResult, error) {
+	return scopedSpec(s, tool, fullAccess, "chat_jid", func(ctx context.Context, _ mcp.CallToolRequest, a markChatReadArgs) (*mcp.CallToolResult, error) {
 		if a.ChatJID == "" {
 			return mcp.NewToolResultError("chat_jid is required"), nil
 		}
@@ -151,7 +137,7 @@ func (s *Server) registerMarkChatRead() {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return mcp.NewToolResultText(fmt.Sprintf("Acked %d message(s) in %s", count, a.ChatJID)), nil
-	}))
+	})
 }
 
 // -- request_sync -----------------------------------------------------------
@@ -193,14 +179,14 @@ func (f *flexBool) UnmarshalJSON(b []byte) error {
 }
 
 type requestSyncArgs struct {
-	ChatJID       string    `json:"chat_jid,omitempty"`
+	targetArgs
 	FromTimestamp string    `json:"from_timestamp,omitempty"`
 	Anchor        string    `json:"anchor,omitempty"`
 	Count         flexInt   `json:"count,omitempty"`
 	UseLID        *flexBool `json:"use_lid,omitempty"`
 }
 
-func (s *Server) registerRequestSync() {
+func (s *Server) requestSyncTool() toolSpec {
 	tool := mcp.NewTool("request_sync",
 		mcp.WithDescription("Ask WhatsApp servers to backfill historical messages for a chat into the local cache; messages arrive asynchronously and become queryable via list_messages once delivered. No effect on the chat itself or other users. The request is always anchored on a real cached message, because WhatsApp resolves the cursor by message key. Use `anchor: \"oldest\"` to extend history backwards, calling repeatedly to walk back `count` messages at a time; `anchor: \"newest\"` (the default) only fills gaps below the most recent message. Returns a plain-text confirmation describing what was requested. An empty result afterwards means the server served nothing for that cursor, typically because the history predates WhatsApp's retention for linked devices."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
@@ -213,7 +199,7 @@ func (s *Server) registerRequestSync() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a requestSyncArgs) (*mcp.CallToolResult, error) {
+	return scopedSpec(s, tool, readOnlyAccess, "chat_jid", func(ctx context.Context, _ mcp.CallToolRequest, a requestSyncArgs) (*mcp.CallToolResult, error) {
 		if a.ChatJID == "" {
 			return mcp.NewToolResultError("chat_jid: required"), nil
 		}
@@ -242,18 +228,18 @@ func (s *Server) registerRequestSync() {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return mcp.NewToolResultText(msg), nil
-	}))
+	})
 }
 
 // -- download_media ---------------------------------------------------------
 
 type downloadMediaArgs struct {
+	targetArgs
 	MessageID  string `json:"message_id"`
-	ChatJID    string `json:"chat_jid"`
 	OutputPath string `json:"output_path"`
 }
 
-func (s *Server) registerDownloadMedia() {
+func (s *Server) downloadMediaTool() toolSpec {
 	tool := mcp.NewTool("download_media",
 		mcp.WithDescription("Fetch the encrypted media payload (image, video, audio, document, sticker) for a previously-cached message, decrypt it, and write it to a local file under the store directory; returns the absolute path. For image, sticker and audio downloads at most 5 MiB, the decrypted bytes are ALSO embedded in the tool result as an ImageContent or AudioContent block so remote MCP clients can view or hear the payload without accessing the daemon's filesystem. Videos and documents are not embedded (too large or not renderable inline). Optionally also writes the decrypted file to `output_path`, which must live under the configured media root (`WHATSAPP_MCP_MEDIA_ROOT`, default `<store>/uploads/`). If WhatsApp's CDN refuses the stored media link (HTTP 403/404/410, typical for media from history sync, whose signed links expire), the daemon asks the account's own phone once to re-upload the file, waits up to 30 seconds for its answer, downloads once more, validates the payload against the cached size and SHA-256, and only then stores the verified link; the phone must be online, and if it no longer has the file the call fails saying so. Recovery also works in read-only mode: the request goes only to the account's own phone, and no notification is sent to the sender or chat. Idempotent — repeated calls for the same message return the cached file path. Prerequisite: the message must contain media; use list_messages to find media message IDs. Returns a JSON object `{Success, Message, MediaType, Filename, Path}` as the first content block, followed by an optional ImageContent/AudioContent block for renderable media."),
 		mcp.WithString("message_id", mcp.Required(), mcp.Description("WhatsApp message ID of a media message (use `message_id` from list_messages)")),
@@ -264,11 +250,11 @@ func (s *Server) registerDownloadMedia() {
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(true),
 	)
-	s.mcp.AddTool(tool, mcp.NewTypedToolHandler(func(ctx context.Context, _ mcp.CallToolRequest, a downloadMediaArgs) (*mcp.CallToolResult, error) {
+	return scopedSpec(s, tool, readOnlyAccess, "chat_jid", func(ctx context.Context, _ mcp.CallToolRequest, a downloadMediaArgs) (*mcp.CallToolResult, error) {
 		if a.MessageID == "" || a.ChatJID == "" {
 			return mcp.NewToolResultError("message_id and chat_jid are required"), nil
 		}
 		r := s.client.DownloadWithMediaRetry(ctx, a.MessageID, a.ChatJID, a.OutputPath)
 		return downloadMediaResult(r)
-	}))
+	})
 }

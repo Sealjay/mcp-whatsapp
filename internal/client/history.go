@@ -1,6 +1,8 @@
 package client
 
 import (
+	"sync"
+
 	"context"
 	"database/sql"
 	"errors"
@@ -45,6 +47,8 @@ func (c *Client) RequestHistorySync(ctx context.Context, chatJID string, fromTim
 }
 
 // HistorySyncOutcome distinguishes preflight refusal from a send that may have reached the phone.
+var ErrBackfillCooldown = errors.New("cooldown active; history may still be pending")
+
 type HistorySyncOutcome uint8
 
 const (
@@ -166,4 +170,34 @@ func (c *Client) resolveAnchor(chatJID string, fromTimestamp time.Time, anchor s
 		return "", time.Time{}, false, "", fmt.Errorf("failed to resolve sync anchor for %s: %v", chatJID, err)
 	}
 	return id, ts, isFromMe, describe, nil
+}
+
+// AutoBackfill reserves the shared client for preflight and send. A refusal
+// releases it immediately; an attempted send starts the cooldown even on error.
+func (c *Client) AutoBackfill(ctx context.Context, chat string, count int) (HistorySyncOutcome, error) {
+	return c.backfill.run(ctx, chat, count, c.BackfillHistory)
+}
+
+type backfillGate struct {
+	mu       sync.Mutex
+	until    time.Time
+	inFlight bool
+}
+
+func (g *backfillGate) run(ctx context.Context, chat string, count int, send func(context.Context, string, int) (HistorySyncOutcome, error)) (HistorySyncOutcome, error) {
+	g.mu.Lock()
+	if g.inFlight || time.Now().Before(g.until) {
+		g.mu.Unlock()
+		return HistorySyncRefused, ErrBackfillCooldown
+	}
+	g.inFlight = true
+	g.mu.Unlock()
+	out, err := send(ctx, chat, count)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.inFlight = false
+	if out == HistorySyncAttempted {
+		g.until = time.Now().Add(time.Minute)
+	}
+	return out, err
 }

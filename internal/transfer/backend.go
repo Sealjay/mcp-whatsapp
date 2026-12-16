@@ -15,15 +15,15 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sealjay/mcp-whatsapp/internal/client"
 	"github.com/sealjay/mcp-whatsapp/internal/security"
+	"github.com/sealjay/mcp-whatsapp/internal/transfer/port"
 )
 
 const admissionTTL = 45 * time.Second
 
 type backendClient interface {
-	PrepareTransferMedia(context.Context, string, string) (client.PreparedTransferMedia, error)
-	AdmitTransferSend(context.Context, client.SendMediaOptions, bool) (client.AdmittedTransferSend, error)
+	PrepareTransferMedia(context.Context, string, string) (port.PreparedTransferMedia, error)
+	AdmitTransferSend(context.Context, port.SendOptions, bool) (port.AdmittedTransferSend, error)
 }
 
 type backend struct {
@@ -40,12 +40,12 @@ type backend struct {
 
 type readyMedia struct {
 	grant MediaGrant
-	media client.PreparedTransferMedia
+	media port.PreparedTransferMedia
 }
 
 type readyImport struct {
 	expires time.Time
-	send    client.AdmittedTransferSend
+	send    port.AdmittedTransferSend
 }
 
 // NewBackend serves the private protocol. Its caller must use a separate
@@ -68,7 +68,7 @@ func NewBackend(c backendClient, token, stageRoot string, allowSend bool) http.H
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		if b.token == "" || !validBearer(r, b.token) {
+		if b.token == "" || !security.ValidBearer(r, b.token) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -153,7 +153,7 @@ func (b *backend) redeem(w http.ResponseWriter, r *http.Request) {
 	} else {
 		err = link.media.Check(r.Context())
 	}
-	if errors.Is(err, client.ErrTransferMedia) || errors.Is(err, client.ErrTransferSession) {
+	if errors.Is(err, port.ErrTransferMedia) || errors.Is(err, port.ErrTransferSession) {
 		b.mu.Lock()
 		delete(b.media, id)
 		b.mu.Unlock()
@@ -208,14 +208,14 @@ func (b *backend) admit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many outstanding imports", http.StatusTooManyRequests)
 		return
 	}
-	send, err := b.client.AdmitTransferSend(r.Context(), client.SendMediaOptions{
+	send, err := b.client.AdmitTransferSend(r.Context(), port.SendOptions{
 		Recipient: req.Recipient, Caption: req.Caption, ViewOnce: req.ViewOnce,
 	}, req.MarkChatRead)
 	if err != nil {
 		switch {
-		case errors.Is(err, client.ErrTransferSession):
+		case errors.Is(err, port.ErrTransferSession):
 			http.Error(w, "an authenticated WhatsApp session is required", http.StatusConflict)
-		case errors.Is(err, client.ErrTransferRecipient):
+		case errors.Is(err, port.ErrTransferRecipient):
 			http.Error(w, "invalid WhatsApp recipient", http.StatusBadRequest)
 		default:
 			http.Error(w, "send rate limit reached", http.StatusTooManyRequests)
@@ -294,7 +294,14 @@ func (b *backend) upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "upload admission expired or invalid", http.StatusConflict)
 		return
 	}
-	writeBackendJSON(w, admission.send.Send(r.Context(), filepath.Join(dir, name)))
+	// Keep the root open: pass the confined read descriptor, not an HTTP-derived path.
+	staged, err := root.Open(name)
+	if err != nil {
+		http.Error(w, "cannot open staged attachment", http.StatusInternalServerError)
+		return
+	}
+	defer staged.Close()
+	writeBackendJSON(w, admission.send.Send(r.Context(), staged))
 }
 
 func (b *backend) prune(now time.Time) {

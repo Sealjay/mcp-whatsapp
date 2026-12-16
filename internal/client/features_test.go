@@ -50,9 +50,9 @@ func newOfflinePairedClient(t *testing.T, limiter *ratelimit.Limiter) (*Client, 
 	c := newClientWithStore(t, s)
 	c.wa = whatsmeow.NewClient(device, NewStderrLogger("test", "ERROR", false))
 	c.limiter = limiter
-	c.isConnected = func() bool { return true }
+	stub(c).isConnected = func() bool { return true }
 	sent := &[]sentMessage{}
-	c.waSend = func(_ context.Context, to types.JID, msg *waProto.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+	stub(c).waSend = func(_ context.Context, to types.JID, msg *waProto.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		var id types.MessageID
 		if len(extra) == 1 && extra[0].ID != "" {
 			id = extra[0].ID
@@ -178,7 +178,7 @@ func TestSendReaction_CachesOnlyAcknowledgedSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedReactionMessage(t, c, "target", chat, "447700000001", false)
-	c.waSend = func(context.Context, types.JID, *waProto.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+	stub(c).waSend = func(context.Context, types.JID, *waProto.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		return whatsmeow.SendResponse{}, fmt.Errorf("offline failure")
 	}
 	if err := c.SendReaction(ctx, chat, "target", "", "👍"); err == nil {
@@ -188,7 +188,7 @@ func TestSendReaction_CachesOnlyAcknowledgedSend(t *testing.T) {
 	if err != nil || len(msgs) != 1 || len(msgs[0].Reactions) != 0 {
 		t.Fatalf("failed send changed cache: %+v, %v", msgs, err)
 	}
-	c.waSend = func(context.Context, types.JID, *waProto.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+	stub(c).waSend = func(context.Context, types.JID, *waProto.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		return whatsmeow.SendResponse{ID: "ack", Timestamp: time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)}, nil
 	}
 	if err := c.SendReaction(ctx, chat, "target", "", "👍"); err != nil {
@@ -301,7 +301,7 @@ func TestSendReaction_InferredParticipantUsesGroupAddressingMode(t *testing.T) {
 		byPN:  map[types.JID]types.JID{types.NewJID(pn, types.DefaultUserServer): lid},
 		byLID: map[types.JID]types.JID{lid: types.NewJID(pn, types.DefaultUserServer)},
 	}
-	c.groupInfo = func(_ context.Context, group types.JID) (*types.GroupInfo, error) {
+	stub(c).groupInfo = func(_ context.Context, group types.JID) (*types.GroupInfo, error) {
 		mode := types.AddressingModePN
 		if group.String() == lidGroup {
 			mode = types.AddressingModeLID
@@ -368,7 +368,7 @@ func TestSendReaction_InferredLIDParticipantRequiresUnambiguousMapping(t *testin
 			c, sent := newOfflinePairedClient(t, nil)
 			seedReactionMessage(t, c, "group-message", group, pn, false)
 			c.wa.Store.LIDs = tc.lids
-			c.groupInfo = func(_ context.Context, jid types.JID) (*types.GroupInfo, error) {
+			stub(c).groupInfo = func(_ context.Context, jid types.JID) (*types.GroupInfo, error) {
 				return &types.GroupInfo{JID: jid, AddressingMode: types.AddressingModeLID}, nil
 			}
 
@@ -429,7 +429,7 @@ func TestSendReaction_InferredOwnGroupMessageKeepsFromMe(t *testing.T) {
 
 func TestSendReplyAndReaction_NotConnected(t *testing.T) {
 	c, sent := newOfflinePairedClient(t, nil)
-	c.isConnected = c.wa.IsConnected // never connected
+	stub(c).isConnected = c.wa.IsConnected // never connected
 	assertNotConnected(t, c.SendReply(context.Background(), "447700000001", "a1", "", "hi"))
 	assertNotConnected(t, c.SendReaction(context.Background(), "447700000001", "a1", "", "👍"))
 	if len(*sent) != 0 {
@@ -621,7 +621,7 @@ func TestSendPollVoteUsesVerifiedLIDWireIdentity(t *testing.T) {
 			if err := device.LIDs.PutLIDMapping(ctx, peerLID, peerPN); err != nil {
 				t.Fatal(err)
 			}
-			c.groupInfo = func(_ context.Context, jid types.JID) (*types.GroupInfo, error) {
+			stub(c).groupInfo = func(_ context.Context, jid types.JID) (*types.GroupInfo, error) {
 				return &types.GroupInfo{JID: jid, AddressingMode: tc.currentMode}, nil
 			}
 			const pollID = "POLL-LID"
@@ -665,12 +665,12 @@ func TestSendPollVoteUsesVerifiedLIDWireIdentity(t *testing.T) {
 func TestTextSendLostAcknowledgement(t *testing.T) {
 	c, _ := newOfflinePairedClient(t, nil)
 	attempts := 0
-	c.waSend = func(context.Context, types.JID, *waProto.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+	stub(c).waSend = func(context.Context, types.JID, *waProto.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		attempts++
 		return whatsmeow.SendResponse{}, fmt.Errorf("private transport detail: %w", context.DeadlineExceeded)
 	}
 	to := types.NewJID("447700900001", types.DefaultUserServer)
-	r := c.sendPrepared(t.Context(), c.waClient(), to, SendMediaOptions{Recipient: to.String(), Caption: "test"}, false)
+	r := c.sendPrepared(t.Context(), c.waClient(), to, SendMediaOptions{Recipient: to.String(), Caption: "test"})
 	if attempts != 1 || r.Success || r.ID != "" || r.Message != "WhatsApp send outcome is unknown. Check the chat before trying again." {
 		t.Fatalf("attempts=%d: %+v", attempts, r)
 	}

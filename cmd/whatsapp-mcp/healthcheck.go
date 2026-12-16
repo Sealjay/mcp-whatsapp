@@ -1,6 +1,9 @@
 package main
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/security"
+	"net/netip"
+
 	"flag"
 	"fmt"
 	"net"
@@ -29,21 +32,20 @@ func runHealthcheck(args []string) int {
 		} else {
 			host = "::1"
 		}
-	case ip != nil && ip.IsLoopback():
-	case host == "localhost":
-		host = "127.0.0.1"
+	case security.IsLoopbackHost(host):
+		if ip == nil {
+			host = "127.0.0.1"
+		}
 	default:
 		fmt.Fprintln(os.Stderr, "healthcheck: address must be loopback or a wildcard bind")
 		return 2
 	}
-	transport := &http.Transport{Proxy: nil}
+	transport := security.NewSafeHTTPTransport(netip.Addr.IsLoopback)
 	defer transport.CloseIdleConnections()
 	httpClient := &http.Client{
-		Timeout:   3 * time.Second,
-		Transport: transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
+		Timeout:       3 * time.Second,
+		Transport:     transport,
+		CheckRedirect: security.RejectRedirect,
 	}
 	target := url.URL{Scheme: "http", Host: net.JoinHostPort(host, port), Path: "/readyz"}
 	resp, err := httpClient.Get(target.String())

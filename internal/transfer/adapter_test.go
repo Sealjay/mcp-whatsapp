@@ -1,6 +1,8 @@
 package transfer
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/security"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -18,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sealjay/mcp-whatsapp/internal/client"
+	"github.com/sealjay/mcp-whatsapp/internal/transfer/port"
 )
 
 const (
@@ -30,7 +32,7 @@ const (
 func makeTestAdapter(t *testing.T, backend http.HandlerFunc, allowSend bool, hosts string) *adapter {
 	t.Helper()
 	private := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !validBearer(r, testBackendToken) {
+		if !security.ValidBearer(r, testBackendToken) {
 			t.Error("adapter sent no backend credential")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -312,10 +314,9 @@ func TestAdapterBusyDaemonKeepsMediaGrant(t *testing.T) {
 func TestAdapterLinkCapacitySurvivesEitherRestart(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "attachment.pdf")
-	wa := backendTestClient{media: client.PreparedTransferMedia{
+	wa := backendTestClient{media: port.PreparedTransferMedia{
 		Filename: "Original résumé.pdf", Size: 1,
-		Check: func(ctx context.Context) error { return ctx.Err() },
-		Open:  func(context.Context) (*os.File, error) { return os.Open(path) },
+		MediaFile: testFile(func(context.Context) (*os.File, error) { return os.Open(path) }),
 	}}
 	var privateHandler atomic.Value
 	privateHandler.Store(NewBackend(wa, testBackendToken, root, false))

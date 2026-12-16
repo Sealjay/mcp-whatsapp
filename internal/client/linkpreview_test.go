@@ -132,7 +132,7 @@ func TestLinkPreview_RefusesPrivateAddress(t *testing.T) {
 	defer srv.Close()
 
 	_, err := newLinkPreviewer(security.IsPublicAddr).build(context.Background(), "look "+srv.URL+"/")
-	if !errors.Is(err, errLinkPreviewRefusedAddr) {
+	if !errors.Is(err, security.ErrAddressRefused) {
 		t.Fatalf("build against loopback: err = %v, want refused address", err)
 	}
 	if hits.Load() != 0 {
@@ -564,7 +564,7 @@ func TestPreviewRedirectPrivacyInMemory(t *testing.T) {
 func TestPreviewPreservesMentionsAndExpiry(t *testing.T) {
 	c, sent := newOfflinePairedClient(t, nil)
 	member := types.NewJID("447700900001", types.DefaultUserServer)
-	c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
+	stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
 		return &types.GroupInfo{AddressingMode: types.AddressingModePN, GroupEphemeral: types.GroupEphemeral{IsEphemeral: true, DisappearingTimer: 86400}, Participants: []types.GroupParticipant{{JID: member, PhoneNumber: member}}}, nil
 	}
 	hits := 0

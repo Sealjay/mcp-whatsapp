@@ -8,28 +8,6 @@ import (
 	"strings"
 )
 
-// labelsSchema holds WhatsApp Business labels as synced through app state.
-// Labels attach to chats (not contacts), so associations are keyed by chat JID.
-const labelsSchema = `
-CREATE TABLE IF NOT EXISTS labels (
-	id TEXT PRIMARY KEY,
-	name TEXT NOT NULL DEFAULT '',
-	color INTEGER NOT NULL DEFAULT 0,
-	deleted BOOLEAN NOT NULL DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS chat_labels (
-	label_id TEXT NOT NULL,
-	chat_jid TEXT NOT NULL,
-	PRIMARY KEY (label_id, chat_jid)
-);
-
-CREATE TABLE IF NOT EXISTS meta (
-	key TEXT PRIMARY KEY,
-	value TEXT NOT NULL
-);
-`
-
 // Label is a WhatsApp Business label with the number of chats carrying it.
 type Label struct {
 	ID        string `json:"id"`
@@ -233,26 +211,6 @@ func (s *Store) queryCachedLabeledChats(ctx context.Context, labelID string, inc
 		result = append(result, c)
 	}
 	return result, rows.Err()
-}
-
-// addressBookName returns the best synced contact name for a JID, or "".
-func (s *Store) addressBookName(ctx context.Context, jid string) string {
-	if s.whatsmeowDB == nil {
-		return ""
-	}
-	var full, push, biz sql.NullString
-	err := s.whatsmeowDB.QueryRowContext(ctx,
-		"SELECT full_name, push_name, business_name FROM whatsmeow_contacts WHERE their_jid = ? LIMIT 1", jid).
-		Scan(&full, &push, &biz)
-	if err != nil {
-		return ""
-	}
-	for _, v := range []sql.NullString{full, biz, push} {
-		if v.Valid && v.String != "" {
-			return v.String
-		}
-	}
-	return ""
 }
 
 // LabelsForChat returns the non-deleted labels attached to a chat.

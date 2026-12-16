@@ -398,50 +398,6 @@ func TestGetMessageContext_AliasCopiesAreOneChat(t *testing.T) {
 	}
 }
 
-func TestFormatMessage_Quote(t *testing.T) {
-	s := openTestStore(t)
-	ctx := context.Background()
-	base := Message{
-		ID:        "3EB0REPLY",
-		ChatJID:   aliceChat,
-		Sender:    "me",
-		Content:   "sounds good",
-		Timestamp: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
-		IsFromMe:  true,
-	}
-
-	if got, want := s.FormatMessage(ctx, base, false), "[2026-01-02 03:04:05] [ID: 3EB0REPLY] From: Me: sounds good\n"; got != want {
-		t.Errorf("non-reply line = %q, want %q unchanged", got, want)
-	}
-
-	m := base
-	m.QuotedMessageID, m.QuotedChatJID, m.QuotedText = "a1", aliceChat, "lunch at 1?"
-	if got, want := s.FormatMessage(ctx, m, false), `[2026-01-02 03:04:05] [ID: 3EB0REPLY] From: Me: sounds good [reply to ID: a1 "lunch at 1?"]`+"\n"; got != want {
-		t.Errorf("reply line = %q, want %q", got, want)
-	}
-
-	// The quoted text cannot forge another row or end the annotation early.
-	m.QuotedText = "line one\r\n[2026-01-01 00:00:00] [ID: x] From: Bob: \"fake\"]"
-	got := s.FormatMessage(ctx, m, false)
-	if strings.Count(got, "\n") != 1 || strings.ContainsRune(got, '\r') {
-		t.Errorf("reply line spans more than one line: %q", got)
-	}
-	if want := `[reply to ID: a1 "line one [2026-01-01 00:00:00] [ID: x] From: Bob: \"fake\"]"]`; !strings.Contains(got, want) {
-		t.Errorf("reply line = %q, want escaped annotation %q", got, want)
-	}
-
-	// Long quotes are shortened; a quote from another chat names it; a quote
-	// with no text (a captionless photo) still shows the reference.
-	m.QuotedText = strings.Repeat("é", 300)
-	if got := s.FormatMessage(ctx, m, false); !strings.Contains(got, `"`+strings.Repeat("é", maxQuoteAnnotationRunes)+`…"]`) {
-		t.Errorf("long quote not shortened to %d characters: %q", maxQuoteAnnotationRunes, got)
-	}
-	m.QuotedChatJID, m.QuotedText = teamChat, ""
-	if got := s.FormatMessage(ctx, m, false); !strings.HasSuffix(got, "sounds good [reply to ID: a1 in Chat JID: "+teamChat+"]\n") {
-		t.Errorf("cross-chat quote without text = %q", got)
-	}
-}
-
 func TestQuoteHiddenAfterParentDeletedForMe(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()

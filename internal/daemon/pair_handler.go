@@ -12,8 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/sealjay/mcp-whatsapp/internal/client"
 )
 
 //go:embed templates/*.tmpl
@@ -56,15 +54,11 @@ type pairCoder interface {
 // pairHandlers bundles the three pair endpoints against a shared cache and
 // a resetter. Wire to an *http.ServeMux via mount.
 type pairHandlers struct {
-	cache *PairCache
 	reset resetter
 	// coder may be nil: drivers that do not support phone-number pairing
 	// leave it unset and /pair/code returns 501 Not Implemented.
 	coder pairCoder
-	// flow may be nil (handler unit tests). When set, loading /pair or
-	// requesting a code starts a new pairing session after the previous
-	// one expired.
-	flow *pairFlow
+	flow  *pairFlow
 	// readyTimeout bounds how long /pair/code waits for a new session.
 	readyTimeout time.Duration
 
@@ -80,9 +74,9 @@ type pairHandlers struct {
 }
 
 // newPairHandlers constructs handlers with default rate limiters.
-func newPairHandlers(cache *PairCache, reset resetter, coder pairCoder) *pairHandlers {
+func newPairHandlers(flow *pairFlow, reset resetter, coder pairCoder) *pairHandlers {
 	return &pairHandlers{
-		cache: cache,
+		flow:  flow,
 		reset: reset,
 		coder: coder,
 		// pair.html.tmpl auto-refreshes the whole page (and its embedded QR
@@ -155,7 +149,7 @@ func (h *pairHandlers) handlePairPage(w http.ResponseWriter, r *http.Request) {
 	data := pairPageData{
 		CSRFToken: h.generateCSRFToken(),
 	}
-	if h.cache.Paired() {
+	if h.flow.cache.Paired() {
 		if err := pairedTmpl.Execute(w, data); err != nil {
 			http.Error(w, "template error", http.StatusInternalServerError)
 		}
@@ -165,17 +159,15 @@ func (h *pairHandlers) handlePairPage(w http.ResponseWriter, r *http.Request) {
 	// visit starts a new one when the previous session expired. The page's
 	// own auto-refresh (?auto=1) never does, so a forgotten tab does not keep
 	// opening sessions.
-	if h.flow != nil && r.URL.Query().Get("auto") == "" {
+	if r.URL.Query().Get("auto") == "" {
 		var backoff *pairBackoffError
 		if _, err := h.flow.ensure(); errors.As(err, &backoff) {
 			data.RetryIn = backoff.seconds()
 		}
 	}
-	data.Expired = h.cache.Expired()
-	if reporter, ok := h.reset.(interface{ PairingError() error }); ok {
-		if err := reporter.PairingError(); err != nil {
-			data.PairingError = err.Error()
-		}
+	data.Expired = h.flow.cache.Expired()
+	if err := h.flow.pairingError(); err != nil {
+		data.PairingError = err.Error()
 	}
 	if err := pairTmpl.Execute(w, data); err != nil {
 		http.Error(w, "template error", http.StatusInternalServerError)
@@ -188,7 +180,7 @@ func (h *pairHandlers) handlePairQR(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 		return
 	}
-	qr := h.cache.QR()
+	qr := h.flow.cache.QR()
 	if qr == "" {
 		http.NotFound(w, r)
 		return
@@ -223,7 +215,7 @@ func (h *pairHandlers) handlePairReset(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("logout failed: %v", err), http.StatusInternalServerError)
 		return
 	}
-	h.cache.Reset()
+	h.flow.reset()
 	http.Redirect(w, r, "/pair", http.StatusSeeOther)
 }
 
@@ -264,7 +256,7 @@ func (h *pairHandlers) handlePairCode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 		return
 	}
-	if h.cache.Paired() {
+	if h.flow.cache.Paired() {
 		http.Redirect(w, r, "/pair", http.StatusSeeOther)
 		return
 	}
@@ -287,7 +279,7 @@ func (h *pairHandlers) handlePairCode(w http.ResponseWriter, r *http.Request) {
 	} else if code, err := h.requestCode(r.Context(), phone); err != nil {
 		data.Message = fmt.Sprintf("Pairing-code request failed: %v", err)
 	} else {
-		data.Code = client.FormatPairingCode(code)
+		data.Code = formatPairingCode(code)
 	}
 	if err := pairCodeTmpl.Execute(w, data); err != nil {
 		http.Error(w, "template error", http.StatusInternalServerError)
@@ -298,16 +290,24 @@ func (h *pairHandlers) handlePairCode(w http.ResponseWriter, r *http.Request) {
 // session expired it starts a new one first and waits until its socket is
 // ready, since whatsmeow can only request a code on a live session.
 func (h *pairHandlers) requestCode(ctx context.Context, phone string) (string, error) {
-	if h.flow != nil {
-		run, err := h.flow.ensure()
-		if err != nil {
+	run, err := h.flow.ensure()
+	if err != nil {
+		return "", err
+	}
+	if run != nil {
+		if err := run.waitReady(ctx, h.readyTimeout); err != nil {
 			return "", err
-		}
-		if run != nil {
-			if err := run.waitReady(ctx, h.readyTimeout); err != nil {
-				return "", err
-			}
 		}
 	}
 	return h.coder.PairPhone(ctx, phone)
+}
+
+// formatPairingCode renders an 8-character pairing code the way the WhatsApp
+// app displays it: four characters, a dash, four characters.
+func formatPairingCode(code string) string {
+	code = strings.TrimSpace(code)
+	if len(code) != 8 {
+		return code
+	}
+	return code[:4] + "-" + code[4:]
 }

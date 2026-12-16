@@ -1,6 +1,8 @@
 package client
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/mcp/render"
+
 	"bytes"
 	"context"
 	"database/sql"
@@ -536,8 +538,8 @@ func TestHistorySyncPollMalformedAndCapacityWarnings(t *testing.T) {
 	// Pressure is global, including rows from a different owner; those rows
 	// must never be decrypted by this receiver.
 	_, err := c.store.DB().Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 999)
-					INSERT INTO pending_poll_votes(owner_jid,chat_jid,sender_jid,message_id,timestamp,received_at,payload)
-					SELECT ?, ?, ?, 'other-' || i, ?, ?, x'01' FROM n`,
+					INSERT INTO pending_envelopes(kind,owner_jid,chat_jid,sender_jid,message_id,timestamp,received_at,payload)
+					SELECT 'poll', ?, ?, ?, 'other-' || i, ?, ?, x'01' FROM n`,
 		"447700000011@s.whatsapp.net", pollChat, pollChat, time.Now().Add(-time.Hour), time.Now().UTC().Add(-time.Hour))
 	if err != nil {
 		t.Fatal(err)
@@ -545,7 +547,7 @@ func TestHistorySyncPollMalformedAndCapacityWarnings(t *testing.T) {
 	vote.Message.Key.ID = proto.String("capacity-vote")
 	runHistorySync(c, pollChat, vote)
 	var count int
-	if err := c.store.DB().QueryRow("SELECT count(*) FROM pending_poll_votes").Scan(&count); err != nil || count != 1000 {
+	if err := c.store.DB().QueryRow("SELECT count(*) FROM pending_envelopes WHERE kind='poll'").Scan(&count); err != nil || count != 1000 {
 		t.Fatalf("capacity: %d %v", count, err)
 	}
 	if !strings.Contains(logs.String(), "Evicted 1 oldest pending poll votes at capacity; cached totals may be incomplete") {
@@ -1107,7 +1109,7 @@ func TestCombinedHistoryCaptionsContactCardsAndRedaction(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		formatted := s.FormatMessage(context.Background(), result.Message, false)
+		formatted := render.Message(result.Message, false, nil)
 		if result.Message.Content != tc.want || !strings.Contains(formatted, "[ID: "+tc.id+"]") || !strings.Contains(formatted, tc.want) {
 			t.Fatalf("%s lost content or ID: %q", tc.id, formatted)
 		}

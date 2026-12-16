@@ -83,7 +83,6 @@ func TestRebindAfterPairingConcurrentReaders(t *testing.T) {
 	logger := NewStderrLogger("test", "ERROR", false)
 	c := &Client{log: logger, redactor: &security.Redactor{}}
 	c.wa = newWAClient(&wmstore.Device{}, logger, c.redactor, false)
-	c.isConnected = func() bool { return c.waClient().IsConnected() }
 
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
@@ -97,7 +96,7 @@ func TestRebindAfterPairingConcurrentReaders(t *testing.T) {
 					return
 				default:
 					_ = c.IsLoggedIn()
-					_ = c.isConnected()
+					_ = c.IsConnected()
 					_ = c.WA()
 				}
 			}

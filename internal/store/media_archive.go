@@ -7,32 +7,6 @@ import (
 	"time"
 )
 
-const mediaArchiveSchema = `
-CREATE TABLE IF NOT EXISTS media_archive_jobs (
-	job_id INTEGER PRIMARY KEY,
-	chat_jid TEXT NOT NULL,
-	message_id TEXT NOT NULL,
-	digest BLOB NOT NULL,
-	locator BLOB NOT NULL,
-	media_type TEXT NOT NULL,
-	filename TEXT NOT NULL,
-	size INTEGER NOT NULL,
-	batch INTEGER NOT NULL,
-	state TEXT NOT NULL DEFAULT 'queued',
-	available_at INTEGER NOT NULL DEFAULT 0,
-	attempts INTEGER NOT NULL DEFAULT 0,
-	UNIQUE (chat_jid, message_id, digest, locator)
-);
-CREATE INDEX IF NOT EXISTS idx_media_archive_queue
-	ON media_archive_jobs(available_at, job_id) WHERE state = 'queued' AND batch = 0;
-CREATE INDEX IF NOT EXISTS idx_media_archive_owned
-	ON media_archive_jobs(job_id) WHERE state IN ('reserved', 'publishing', 'archived');
-CREATE UNIQUE INDEX IF NOT EXISTS idx_media_archive_destination
-	ON media_archive_jobs(chat_jid, message_id, filename) WHERE state = 'archived';
-CREATE INDEX IF NOT EXISTS idx_media_archive_expired
-	ON media_archive_jobs(locator) WHERE state = 'expired';
-`
-
 // MediaArchiveJob identifies an observed attachment and its CDN locator. A
 // locator is stored as a hash so the queue adds no copy of the signed URL.
 type MediaArchiveJob struct {

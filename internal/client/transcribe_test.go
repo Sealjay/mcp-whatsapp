@@ -45,10 +45,10 @@ func transcribeFixture(t *testing.T, mediaType string, audio ...[]byte) (*Client
 		t.Fatal(err)
 	}
 	c := newClientWithStore(t, s)
-	c.downloadMedia = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) { return payload, nil }
-	c.transcribeCfg = transcribe.Config{URL: "http://127.0.0.1:1", Model: "small", MaxSeconds: 600}
+	stub(c).downloadMedia = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) { return payload, nil }
+	c.speech.cfg = transcribe.Config{URL: "http://127.0.0.1:1", Model: "small", MaxSeconds: 600}
 	calls := 0
-	c.transcribeFn = func(_ context.Context, _ transcribe.Config, path, lang string) (transcribe.Result, error) {
+	c.speech.upload = func(_ context.Context, _ transcribe.Config, path string, data []byte, lang string) (transcribe.Result, error) {
 		calls++
 		return transcribe.Result{Text: "hola, soy " + lang, Language: "es", Duration: 2}, nil
 	}
@@ -98,7 +98,7 @@ func TestTranscribeAudio_RejectsNonAudioAndBadArgs(t *testing.T) {
 
 func TestTranscribeAudio_ServiceErrorIsNotCached(t *testing.T) {
 	c, _ := transcribeFixture(t, "audio")
-	c.transcribeFn = func(context.Context, transcribe.Config, string, string) (transcribe.Result, error) {
+	c.speech.upload = func(context.Context, transcribe.Config, string, []byte, string) (transcribe.Result, error) {
 		return transcribe.Result{}, errors.New("backend down")
 	}
 	if _, _, err := c.TranscribeAudio(context.Background(), trMsg, trJID, ""); err == nil {
@@ -140,7 +140,7 @@ func TestTranscribeAudio_DurationLimit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, calls := transcribeFixture(t, "audio", transcriptionOpus(tc.samples))
-			c.transcribeCfg.MaxSeconds = tc.limit
+			c.speech.cfg.MaxSeconds = tc.limit
 			_, _, err := c.TranscribeAudio(context.Background(), trMsg, trJID, "")
 			if tc.wantErr {
 				if err == nil || !strings.Contains(err.Error(), "transcription limit") || *calls != 0 {
@@ -198,7 +198,7 @@ func TestTranscribeAudio_MissingTextIsNotCached(t *testing.T) {
 			}))
 			defer srv.Close()
 			c, _ := transcribeFixture(t, "audio")
-			c.transcribeCfg.URL, c.transcribeFn = srv.URL, nil
+			c.speech.cfg.URL, c.speech.upload = srv.URL, nil
 			for range 2 {
 				if _, _, err := c.TranscribeAudio(context.Background(), trMsg, trJID, ""); err == nil {
 					t.Fatal("missing transcript text must be an error")
@@ -227,11 +227,11 @@ func TestTranscribeAudio_ResumedVoiceNoteDurationLimit(t *testing.T) {
 	note = append(append(note, resume...), last...)
 
 	c, calls := transcribeFixture(t, "audio", note)
-	c.transcribeCfg.MaxSeconds = 3
+	c.speech.cfg.MaxSeconds = 3
 	if _, _, err := c.TranscribeAudio(context.Background(), trMsg, trJID, ""); err == nil || !strings.Contains(err.Error(), "transcription limit") || *calls != 0 {
 		t.Fatalf("err=%v backend calls=%d; the total duration must be checked before upload", err, *calls)
 	}
-	c.transcribeCfg.MaxSeconds = 4
+	c.speech.cfg.MaxSeconds = 4
 	if _, _, err := c.TranscribeAudio(context.Background(), trMsg, trJID, ""); err != nil || *calls != 1 {
 		t.Fatalf("err=%v backend calls=%d; a resumed note at the limit must be transcribed", err, *calls)
 	}

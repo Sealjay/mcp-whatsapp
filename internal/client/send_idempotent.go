@@ -120,7 +120,7 @@ func (c *Client) SendWithClientMessageID(ctx context.Context, recipient, message
 		return refuse("WhatsApp session changed before send")
 	}
 
-	resp, err := c.sendWithSession(ctx, wa, chat, outgoing, whatsmeow.SendRequestExtra{ID: types.MessageID(reservedID)})
+	resp, err := c.dispatchMessage(ctx, wa, chat, outgoing, whatsmeow.SendRequestExtra{ID: types.MessageID(reservedID)})
 	if err != nil {
 		return unknownSendAttempt(reservedID)
 	}
@@ -154,11 +154,7 @@ func (c *Client) SendWithClientMessageID(ctx context.Context, recipient, message
 		return SendResult{Success: true, Outcome: sendOutcomeConfirmed, ID: messageID, Message: "WhatsApp confirmed the send but the retry record could not be updated. Do not resend. A retry may report unknown."}
 	}
 	if markChatRead && ctx.Err() == nil && c.sessionStillCurrent(ctx, wa, owner) {
-		markRead := c.keyedMarkChatRead
-		if markRead == nil {
-			markRead = c.markChatRead
-		}
-		_, _ = markRead(ctx, wa, chat.String(), 50)
+		_, _ = c.markChatRead(ctx, wa, chat.String(), 50)
 	}
 	return SendResult{
 		Success: true,
@@ -203,10 +199,7 @@ func (c *Client) sessionStillCurrent(ctx context.Context, wa *whatsmeow.Client, 
 }
 
 func (c *Client) connectedForSession(wa *whatsmeow.Client) bool {
-	if c.isConnected != nil {
-		return c.isConnected() && c.waClient() == wa
-	}
-	return wa != nil && wa.IsConnected()
+	return c.waClient() == wa && c.apiFor(wa).IsConnected()
 }
 
 func sendRequestFingerprint(chat types.JID, message string, mentions []string, markChatRead, linkPreview bool) [32]byte {

@@ -1,6 +1,8 @@
 package client
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/mcp/render"
+
 	"bytes"
 	"context"
 	"database/sql"
@@ -150,7 +152,7 @@ func TestHandleMessage_LiveEdit(t *testing.T) {
 	if err != nil || len(msgs) != 1 {
 		t.Fatalf("search for the edited text = %v, %v", msgs, err)
 	}
-	if out := s.FormatMessage(context.Background(), msgs[0], false); !strings.HasSuffix(out, ": [edited] see you at 6\n") {
+	if out := render.Message(msgs[0], false, nil); !strings.HasSuffix(out, ": [edited] see you at 6\n") {
 		t.Errorf("formatted edit = %q", out)
 	}
 	ts := msgs[0].Timestamp
@@ -214,7 +216,7 @@ func TestHandleMessage_LiveRevoke(t *testing.T) {
 	if len(msgs) != 1 || !msgs[0].Revoked || msgs[0].RevokedAt == nil || !msgs[0].RevokedAt.Equal(liveTS.Add(time.Minute)) {
 		t.Fatalf("search for the deleted text = %+v, want it marked deleted at the revoke's time", msgs)
 	}
-	if out := s.FormatMessage(ctx, msgs[0], false); !strings.Contains(out, "[deleted ") || !strings.HasSuffix(out, "] my pin is 1234\n") {
+	if out := render.Message(msgs[0], false, nil); !strings.Contains(out, "[deleted ") || !strings.HasSuffix(out, "] my pin is 1234\n") {
 		t.Errorf("formatted deleted message = %q", out)
 	}
 	if rows := countRows(t, s); rows != 2 {
@@ -298,7 +300,7 @@ func TestReviewHistorySameSecondCaptionRemovalThenRevoke(t *testing.T) {
 func TestHandleMessage_ThirdPartyCannotEditOrRevoke(t *testing.T) {
 	c, s := newEditTestClient(t)
 	lookups := 0
-	c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
+	stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
 		lookups++
 		return &types.GroupInfo{Participants: []types.GroupParticipant{
 			{JID: bobJID}, {JID: carolJID}, {JID: aliceJID, IsAdmin: true},
@@ -336,7 +338,7 @@ func TestHandleMessage_ThirdPartyCannotEditOrRevoke(t *testing.T) {
 func TestHandleMessage_AdminRevoke(t *testing.T) {
 	c, s := newEditTestClient(t)
 	admins := map[types.JID]bool{carolJID: true}
-	c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
+	stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
 		var ps []types.GroupParticipant
 		for _, j := range []types.JID{bobJID, carolJID, aliceJID} {
 			ps = append(ps, types.GroupParticipant{JID: j, IsAdmin: admins[j]})
@@ -365,14 +367,14 @@ func TestHandleMessage_AdminRevoke(t *testing.T) {
 	}
 
 	// A failed admin lookup counts as "not an admin".
-	c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) { return nil, errors.New("offline") }
+	stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) { return nil, errors.New("offline") }
 	liveMsg(c, groupJID, carolJID, false, "a-4", at, revokeOf(participantKey(groupJID, aliceJID, "g-3")))
 	if r := mustCached(t, s, groupJID, "g-3"); r.revoked {
 		t.Errorf("g-3 revoked without a successful admin check: %+v", r)
 	}
 
 	// Our own admin delete from another device needs no lookup.
-	c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
+	stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
 		t.Error("unexpected admin lookup for our own delete")
 		return nil, errors.New("unexpected")
 	}

@@ -40,7 +40,18 @@ func (e *pairBackoffError) seconds() int {
 
 // pairRun is one pairing session: one whatsmeow QR channel and the
 // websocket behind it.
+// Candidate adapts one isolated SDK socket. The daemon owns its lifetime;
+// Start reports terminal events only for this candidate and never adopts it.
+type Candidate interface {
+	Start(context.Context, func(string), func(), func(error)) error
+	PairPhone(context.Context, string) (string, error)
+	Accept(context.Context) error
+	Disconnect()
+}
 type pairRun struct {
+	ctx       context.Context
+	cancel    context.CancelFunc
+	socket    Candidate
 	ready     chan struct{} // closed on the session's first QR event
 	ended     chan struct{} // closed once the session paired, expired or failed to start
 	readyOnce sync.Once
@@ -81,7 +92,7 @@ func (r *pairRun) waitReady(ctx context.Context, timeout time.Duration) error {
 // logout, and on demand (from /pair and /pair/code) once the previous
 // session expired. At most one session is live at a time.
 type pairFlow struct {
-	driver      pairDriver
+	driver      Driver
 	cache       *PairCache
 	clock       clock
 	minInterval time.Duration
@@ -89,13 +100,16 @@ type pairFlow struct {
 	mu sync.Mutex
 	// ctx and onPaired are set by bind once boot has settled the cache, so
 	// a request that races the boot cannot start a session.
-	ctx       context.Context
-	onPaired  func()
-	cur       *pairRun // live session, nil when none
-	lastStart time.Time
+	ctx              context.Context
+	onPaired         func()
+	cur              *pairRun // live session, nil when none
+	lastStart        time.Time
+	adopted          *pairRun
+	ownershipBlocked bool
+	lastErr          error
 }
 
-func newPairFlow(driver pairDriver, cache *PairCache) *pairFlow {
+func newPairFlow(driver Driver, cache *PairCache) *pairFlow {
 	return &pairFlow{
 		driver:      driver,
 		cache:       cache,
@@ -144,6 +158,9 @@ func (f *pairFlow) ensure() (*pairRun, error) {
 func (f *pairFlow) claim(rateLimited bool) (run *pairRun, fresh bool, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.ownershipBlocked {
+		return nil, false, f.lastErr
+	}
 	if f.ctx == nil || f.cache.Paired() {
 		return nil, false, nil
 	}
@@ -157,6 +174,8 @@ func (f *pairFlow) claim(rateLimited bool) (run *pairRun, fresh bool, err error)
 		}
 	}
 	f.cur = newPairRun()
+	f.cur.ctx, f.cur.cancel = context.WithCancel(f.ctx)
+	f.lastErr = nil
 	f.lastStart = now
 	f.cache.Reset()
 	return f.cur, true, nil
@@ -165,10 +184,26 @@ func (f *pairFlow) claim(rateLimited bool) (run *pairRun, fresh bool, err error)
 // launch asks the driver to start run. Callbacks from a session that is no
 // longer current are ignored.
 func (f *pairFlow) launch(run *pairRun) error {
+	socket, err := f.driver.NewCandidate(run.ctx)
+	if err != nil {
+		f.end(run, err)
+		return err
+	}
 	f.mu.Lock()
-	ctx, onPaired := f.ctx, f.onPaired
+	if f.cur != run || run.ctx.Err() != nil {
+		f.mu.Unlock()
+		socket.Disconnect()
+		return context.Canceled
+	}
+	previous := f.adopted
+	f.adopted = nil
+	run.socket = socket
+	onPaired := f.onPaired
 	f.mu.Unlock()
-
+	// Preparing the replacement first lets the SDK finish deleting the old device.
+	if previous != nil {
+		previous.close()
+	}
 	onQR := func(code string) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -180,10 +215,30 @@ func (f *pairFlow) launch(run *pairRun) error {
 	}
 	onSuccess := func() {
 		f.mu.Lock()
-		if f.cur != run {
+		if f.cur != run || run.ctx.Err() != nil {
 			f.mu.Unlock()
 			return
 		}
+		f.mu.Unlock()
+
+		err := socket.Accept(run.ctx)
+
+		f.mu.Lock()
+		if f.cur != run || run.ctx.Err() != nil {
+			f.mu.Unlock()
+			run.close()
+			return
+		}
+		if err != nil {
+			f.ownershipBlocked = true
+			f.lastErr = errors.New("could not verify store ownership; restart the daemon to recheck the saved session")
+			f.cur = nil
+			f.cache.SetExpired()
+			f.mu.Unlock()
+			run.close()
+			return
+		}
+		f.adopted = run
 		f.cur = nil
 		f.cache.SetPaired()
 		f.mu.Unlock()
@@ -192,10 +247,11 @@ func (f *pairFlow) launch(run *pairRun) error {
 			onPaired()
 		}
 	}
-	onExpired := func() { f.end(run) }
+	onExpired := func(err error) { f.end(run, err) }
 
-	if err := f.driver.StartPairing(ctx, onQR, onSuccess, onExpired); err != nil {
-		f.end(run)
+	if err := socket.Start(run.ctx, onQR, onSuccess, onExpired); err != nil {
+		f.end(run, err)
+		socket.Disconnect()
 		return err
 	}
 	return nil
@@ -203,12 +259,52 @@ func (f *pairFlow) launch(run *pairRun) error {
 
 // end marks run as over without pairing, so the next ensure starts a new
 // session.
-func (f *pairFlow) end(run *pairRun) {
+func (f *pairFlow) end(run *pairRun, err error) {
 	f.mu.Lock()
 	if f.cur == run {
+		f.lastErr = err
+		run.cancel()
 		f.cur = nil
 		f.cache.SetExpired()
 	}
 	f.mu.Unlock()
 	run.markEnded()
 }
+
+func (f *pairFlow) reset()     { f.cache.Reset() }
+func (f *pairFlow) setPaired() { f.cache.SetPaired() }
+
+func (r *pairRun) close() {
+	r.cancel()
+	if r.socket != nil {
+		r.socket.Disconnect()
+	}
+	r.markEnded()
+}
+func (f *pairFlow) stop() {
+	f.mu.Lock()
+	cur, adopted := f.cur, f.adopted
+	f.cur, f.adopted, f.ctx = nil, nil, nil
+	f.mu.Unlock()
+	if cur != nil {
+		cur.close()
+	}
+	if adopted != nil {
+		adopted.close()
+	}
+}
+func (f *pairFlow) PairPhone(ctx context.Context, phone string) (string, error) {
+	f.mu.Lock()
+	run := f.cur
+	var socket Candidate
+	if run != nil {
+		socket = run.socket
+	}
+	f.mu.Unlock()
+	if socket == nil {
+		return "", errPairingEnded
+	}
+	return socket.PairPhone(ctx, phone)
+}
+func (f *pairFlow) blocked() bool       { f.mu.Lock(); defer f.mu.Unlock(); return f.ownershipBlocked }
+func (f *pairFlow) pairingError() error { f.mu.Lock(); defer f.mu.Unlock(); return f.lastErr }

@@ -1,16 +1,15 @@
 package daemon
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/security"
+
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,38 +21,32 @@ const (
 	mcpWriteTimeout     = 6*time.Minute + 30*time.Second
 )
 
-// pairDriver is the minimal surface the Server needs from the underlying
+// Driver is the minimal surface the Server needs from the underlying
 // WhatsApp client. Production wiring (cmd/whatsapp-mcp/production_driver.go)
 // satisfies this via *client.Client. Tests substitute a fake.
-type pairDriver interface {
+type Driver interface {
+	IsConnected() bool
 	IsLoggedIn() bool
-	// StartPairing begins an unpaired session. onQR is invoked every time
-	// whatsmeow emits a new pairing code. onSuccess is invoked once
-	// pairing succeeds. onExpired is invoked if the session ends without
-	// pairing (WhatsApp closes an unused session once its QR codes run out,
-	// or the socket dropped); a new StartPairing call is needed after it.
-	StartPairing(ctx context.Context, onQR func(code string), onSuccess func(), onExpired func()) error
+	NewCandidate(context.Context) (Candidate, error)
 	// Connect attaches event handlers (including LoggedOut) on an already-
 	// paired session. onLoggedOut fires when the remote device revokes the
 	// session.
-	Connect(ctx context.Context, onLoggedOut func()) error
+	Connect(ctx context.Context, adopted bool, onLoggedOut func()) error
 	Logout(ctx context.Context) error
 	Disconnect()
 }
 
 // Config configures a daemon Server. Addr may be "host:port" or "host:0"
-// (the latter only for tests). MCPMount, if non-nil, is called once the
-// mux is being built so the caller can attach additional handlers (in
-// practice, the /mcp Streamable HTTP handler from internal/mcp).
+// (the latter only for tests). MCPHandler builds /mcp once, with a read-only view of the pairing state.
 //
 // AuthToken, if non-empty, gates /mcp and /pair/* behind the HTTP header
 // `Authorization: Bearer <token>`. Loopback-bound operation passes an
 // empty token and leaves these routes unauthenticated.
 type Config struct {
-	Addr      string
-	Driver    pairDriver
-	MCPMount  func(mux *http.ServeMux)
-	AuthToken string
+	Addr       string
+	Driver     Driver
+	MCPHandler func(PairState) http.Handler
+	AuthToken  string
 	// PublicOrigin is an optional HTTPS browser origin for bearer-authenticated proxies.
 	PublicOrigin   string
 	DisablePairing bool
@@ -61,9 +54,9 @@ type Config struct {
 
 // Server is the long-lived daemon process. Safe for a single Run call.
 type Server struct {
-	cfg   Config
-	cache *PairCache
-	flow  *pairFlow
+	cfg  Config
+	mcp  http.Handler
+	flow *pairFlow
 
 	mu         sync.Mutex
 	httpServer *http.Server
@@ -80,31 +73,33 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("daemon.New: Driver required")
 	}
 	if cfg.PublicOrigin != "" {
-		scheme, authority := originAuthority(cfg.PublicOrigin)
+		scheme, authority := security.OriginAuthority(cfg.PublicOrigin)
 		if cfg.AuthToken == "" || scheme != "https" || authority == "" {
 			return nil, errors.New("WHATSAPP_MCP_PUBLIC_ORIGIN requires bearer authentication and a single HTTPS origin")
 		}
 		cfg.PublicOrigin = authority
 	}
 	cache := NewPairCache()
+	var mcp http.Handler
+	if cfg.MCPHandler != nil {
+		mcp = cfg.MCPHandler(cache)
+	}
 	return &Server{
 		cfg:        cfg,
-		cache:      cache,
+		mcp:        mcp,
 		flow:       newPairFlow(cfg.Driver, cache),
 		listenerOK: make(chan struct{}),
 	}, nil
 }
 
-// Cache exposes the pair cache so the MCP server can answer pairing_status
-// (and for tests). The daemon owns the cache, so callers must construct the
-// daemon before wiring the cache into the MCP server.
-func (s *Server) Cache() *PairCache { return s.cache }
+// PairState is the read-only view shared with the MCP handler.
+type PairState interface {
+	Paired() bool
+	QR() string
+	Expired() bool
+}
 
-// SetMCPMount installs the MCP HTTP mount after construction. The daemon owns
-// the pair cache, so serve.go builds the daemon first, hands its cache to the
-// MCP server, then mounts the MCP handler here. cfg.MCPMount is read in Run,
-// so setting it any time before Run takes effect.
-func (s *Server) SetMCPMount(fn func(mux *http.ServeMux)) { s.cfg.MCPMount = fn }
+func (s *Server) Cache() PairState { return s.flow.cache }
 
 // BoundAddr returns the address the HTTP listener actually bound to, useful
 // when Addr was "host:0". Only valid after <-s.listenerOK fires.
@@ -127,22 +122,21 @@ func (s *Server) Run(ctx context.Context) error {
 		writeProbe(w, http.StatusOK, "ok", true)
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
-		driver, ok := s.cfg.Driver.(interface{ IsConnected() bool })
-		ready := ok && s.cache.Paired() && driver.IsConnected()
+		ready := s.Cache().Paired() && s.cfg.Driver.IsConnected()
 		code := http.StatusServiceUnavailable
 		if ready {
 			code = http.StatusOK
 		}
 		writeProbe(w, code, "ready", ready)
 	})
-	if s.cfg.MCPMount != nil {
-		s.cfg.MCPMount(mux)
-	} else {
-		// No MCP attached (tests). Provide a 503 so the shape is observable.
-		mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+	mcp := s.mcp
+	if mcp == nil {
+		mcp = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "mcp not mounted", http.StatusServiceUnavailable)
 		})
 	}
+	mcp = mcpAvailabilityMiddleware(mcp, s.flow)
+	mountMCP(mux, mcp)
 
 	ln, err := net.Listen("tcp", s.cfg.Addr)
 	if err != nil {
@@ -154,7 +148,7 @@ func (s *Server) Run(ctx context.Context) error {
 	if s.cfg.AuthToken == "" {
 		bindHost = ""
 	}
-	rootHandler := authorityMiddleware(requestLimitMiddleware(authMiddleware(mcpDeadlineMiddleware(mcpAvailabilityMiddleware(mux, s.cfg.Driver)), s.cfg.AuthToken)), bindHost, port, s.cfg.PublicOrigin)
+	rootHandler := authorityMiddleware(requestLimitMiddleware(authMiddleware(mux, s.cfg.AuthToken)), bindHost, port, s.cfg.PublicOrigin)
 
 	s.mu.Lock()
 	s.httpServer = &http.Server{
@@ -173,6 +167,8 @@ func (s *Server) Run(ctx context.Context) error {
 
 	close(s.listenerOK)
 
+	defer s.cfg.Driver.Disconnect()
+	defer s.flow.stop()
 	// Drive the pairing state machine.
 	if err := s.bootDriver(ctx); err != nil {
 		_ = httpSrv.Shutdown(context.Background())
@@ -184,7 +180,6 @@ func (s *Server) Run(ctx context.Context) error {
 	case <-ctx.Done():
 	case err := <-listenErrCh:
 		if err != nil && err != http.ErrServerClosed {
-			s.cfg.Driver.Disconnect()
 			return fmt.Errorf("http listen: %w", err)
 		}
 	}
@@ -192,7 +187,6 @@ func (s *Server) Run(ctx context.Context) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
-	s.cfg.Driver.Disconnect()
 	return nil
 }
 
@@ -200,12 +194,7 @@ func (s *Server) mountPairing(mux *http.ServeMux) {
 	if s.cfg.DisablePairing {
 		return
 	}
-	var coder pairCoder
-	if pc, ok := s.cfg.Driver.(pairCoder); ok {
-		coder = pc
-	}
-	handlers := newPairHandlers(s.cache, s.cfg.Driver, coder)
-	handlers.flow = s.flow
+	handlers := newPairHandlers(s.flow, s.cfg.Driver, s.flow)
 	handlers.mount(mux)
 }
 
@@ -224,13 +213,13 @@ func (s *Server) bootDriver(ctx context.Context) error {
 	}
 	onPairSuccess := func() {
 		// Transition into Connect to install the LoggedOut handler.
-		_ = s.cfg.Driver.Connect(ctx, s.onLoggedOut())
+		_ = s.cfg.Driver.Connect(ctx, true, s.onLoggedOut())
 	}
 
 	if s.cfg.Driver.IsLoggedIn() {
-		s.cache.SetPaired()
+		s.flow.setPaired()
 		s.flow.bind(ctx, onPairSuccess)
-		return s.cfg.Driver.Connect(ctx, s.onLoggedOut())
+		return s.cfg.Driver.Connect(ctx, false, s.onLoggedOut())
 	}
 	s.flow.bind(ctx, onPairSuccess)
 	return s.flow.start()
@@ -241,7 +230,7 @@ func (s *Server) bootDriver(ctx context.Context) error {
 // flow back up.
 func (s *Server) onLoggedOut() func() {
 	return func() {
-		s.cache.Reset()
+		s.flow.reset()
 		if !s.cfg.DisablePairing {
 			_ = s.flow.start()
 		}
@@ -261,68 +250,20 @@ func requestLimitMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func originAuthority(raw string) (scheme, authority string) {
-	if strings.ContainsAny(raw, "?#%") {
-		return "", ""
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Path != "" || u.Host == "" {
-		return "", ""
-	}
-	defaultPort := "80"
-	switch u.Scheme {
-	case "https":
-		defaultPort = "443"
-	case "http":
-	default:
-		return "", ""
-	}
-	return u.Scheme, canonicalAuthority(u.Host, defaultPort)
-}
-
-func canonicalAuthority(raw, defaultPort string) string {
-	if raw == "" || strings.ContainsAny(raw, "/?#%,@ \\\r\n\t") {
-		return ""
-	}
-	host, port, err := net.SplitHostPort(raw)
-	if err != nil {
-		host, port = raw, defaultPort
-		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
-			host = host[1 : len(host)-1]
-			if ip, err := netip.ParseAddr(host); err != nil || !ip.Is6() {
-				return ""
-			}
-		} else if strings.ContainsAny(host, ":[]") {
-			return ""
-		}
-	}
-	if host == "" || strings.ContainsAny(host, "[]") {
-		return ""
-	}
-	number, err := strconv.ParseUint(port, 10, 16)
-	if err != nil || number == 0 {
-		return ""
-	}
-	if ip, err := netip.ParseAddr(host); err == nil {
-		host = ip.String()
-	}
-	return net.JoinHostPort(strings.ToLower(host), strconv.FormatUint(number, 10))
-}
-
 func authorityMiddleware(next http.Handler, bindHost, bindPort, publicOrigin string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authority := canonicalAuthority(r.Host, "80")
+		authority := security.CanonicalAuthority(r.Host, "80")
 		host, port, err := net.SplitHostPort(authority)
 		ip, _ := netip.ParseAddr(host)
 		explicitBind := host == strings.ToLower(bindHost) && !ip.IsUnspecified()
-		if err != nil || port != bindPort || !(host == "localhost" || ip.IsLoopback() || explicitBind) {
+		if err != nil || port != bindPort || !(security.IsLoopbackHost(host) || explicitBind) {
 			http.Error(w, "host not allowed", http.StatusForbidden)
 			return
 		}
 
 		origins := r.Header.Values("Origin")
 		if len(origins) != 0 {
-			scheme, origin := originAuthority(origins[0])
+			scheme, origin := security.OriginAuthority(origins[0])
 			local := scheme == "http" && origin == authority
 			proxied := scheme == "https" && publicOrigin != "" && origin == publicOrigin
 			if len(origins) != 1 || !(local || proxied) {
@@ -336,11 +277,9 @@ func authorityMiddleware(next http.Handler, bindHost, bindPort, publicOrigin str
 
 func mcpDeadlineMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/mcp" {
-			if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(mcpWriteTimeout)); err != nil {
-				http.Error(w, "could not configure response deadline", http.StatusInternalServerError)
-				return
-			}
+		if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(mcpWriteTimeout)); err != nil {
+			http.Error(w, "could not configure response deadline", http.StatusInternalServerError)
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -350,11 +289,9 @@ func authMiddleware(next http.Handler, token string) http.Handler {
 	if token == "" {
 		return next
 	}
-	expected := []byte("Bearer " + token)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if requiresAuth(r.URL.Path) {
-			got := r.Header.Get("Authorization")
-			if subtle.ConstantTimeCompare([]byte(got), expected) != 1 {
+			if !security.ValidBearer(r, token) {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="whatsapp-mcp"`)
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
@@ -364,13 +301,9 @@ func authMiddleware(next http.Handler, token string) http.Handler {
 	})
 }
 
-func mcpAvailabilityMiddleware(next http.Handler, driver pairDriver) http.Handler {
-	status, ok := driver.(interface{ MCPUnavailable() bool })
-	if !ok {
-		return next
-	}
+func mcpAvailabilityMiddleware(next http.Handler, flow *pairFlow) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if (r.URL.Path == "/mcp" || strings.HasPrefix(r.URL.Path, "/mcp/")) && status.MCPUnavailable() {
+		if flow.blocked() {
 			http.Error(w, "MCP unavailable while store ownership is unverified", http.StatusServiceUnavailable)
 			return
 		}
@@ -386,4 +319,9 @@ func requiresAuth(path string) bool {
 		return true
 	}
 	return false
+}
+
+func mountMCP(mux *http.ServeMux, mcp http.Handler) {
+	mux.Handle("POST /mcp", mcpDeadlineMiddleware(mcp))
+	mux.Handle("/mcp", mcp)
 }

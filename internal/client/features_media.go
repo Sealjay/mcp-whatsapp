@@ -20,7 +20,7 @@ func (c *Client) SendPoll(ctx context.Context, recipient, question string, optio
 	if len(options) < 2 {
 		return SendResult{Success: false, Message: "poll needs at least 2 options"}
 	}
-	if !c.isConnected() {
+	if !c.IsConnected() {
 		return SendResult{Success: false, Message: "Not connected to WhatsApp"}
 	}
 	if selectableCount <= 0 {
@@ -42,7 +42,7 @@ func (c *Client) SendPoll(ctx context.Context, recipient, question string, optio
 	msg := wa.BuildPollCreation(question, options, selectableCount)
 	applyDisappearingTimer(msg, timer)
 
-	resp, err := c.sendMessageWithSession(ctx, wa, recipientJID, msg)
+	resp, err := c.dispatchNewMessage(ctx, wa, recipientJID, msg)
 	if err != nil {
 		return SendResult{Success: false, Message: fmt.Sprintf("Error sending poll: %v", err)}
 	}
@@ -65,7 +65,7 @@ func (c *Client) SendPoll(ctx context.Context, recipient, question string, optio
 // original poll's message ID. options must exactly match the option names
 // on the poll creation message.
 func (c *Client) SendPollVote(ctx context.Context, chatJID, pollMessageID string, options []string) SendResult {
-	if !c.isConnected() {
+	if !c.IsConnected() {
 		return SendResult{Success: false, Message: "Not connected to WhatsApp"}
 	}
 	if pollMessageID == "" {
@@ -142,13 +142,8 @@ func (c *Client) SendPollVote(ctx context.Context, chatJID, pollMessageID string
 		// The group can change addressing modes after a poll was sent.
 		// Verify an alias against the current participant, then keep the
 		// original sender in the vote key and encryption context.
-		if err == nil {
-			switch {
-			case expected.Server == types.DefaultUserServer && sender.Server == types.HiddenUserServer:
-				expected, err = verifiedLIDForReactionPN(ctx, device.LIDs, expected)
-			case expected.Server == types.HiddenUserServer && sender.Server == types.DefaultUserServer:
-				expected, err = verifiedPNForReactionLID(ctx, device.LIDs, expected)
-			}
+		if err == nil && expected.Server != sender.Server {
+			expected, err = verifiedAlias(ctx, device.LIDs, expected)
 		}
 	case types.HiddenUserServer, types.DefaultUserServer:
 		expected = chat.ToNonAD()
@@ -158,11 +153,7 @@ func (c *Client) SendPollVote(ctx context.Context, chatJID, pollMessageID string
 				expected = device.GetLID().ToNonAD()
 			}
 		} else if sender != expected && sender.Server != expected.Server {
-			if sender.Server == types.HiddenUserServer {
-				expected, err = device.LIDs.GetLIDForPN(ctx, expected)
-			} else if sender.Server == types.DefaultUserServer {
-				expected, err = device.LIDs.GetPNForLID(ctx, expected)
-			}
+			expected, err = alternateJID(ctx, device.LIDs, expected)
 		}
 	}
 	if err != nil || sender != expected || (sender.Server != types.DefaultUserServer && sender.Server != types.HiddenUserServer) {
@@ -184,7 +175,7 @@ func (c *Client) SendPollVote(ctx context.Context, chatJID, pollMessageID string
 		return SendResult{Success: false, Message: fmt.Sprintf("Error building poll vote: %v", err)}
 	}
 
-	resp, err := c.sendMessage(ctx, chat, voteMsg)
+	resp, err := c.dispatchNewMessage(ctx, c.waClient(), chat, voteMsg)
 	if err != nil {
 		return SendResult{Success: false, Message: fmt.Sprintf("Error sending poll vote: %v", err)}
 	}
@@ -253,7 +244,7 @@ func (c *Client) GetPollResults(ctx context.Context, chatJID, pollMessageID stri
 // SendContactCard sends a contact vCard. If vcardOverride is non-empty, it is
 // sent verbatim; otherwise buildVCard(name, phone) synthesises a vCard 3.0.
 func (c *Client) SendContactCard(ctx context.Context, recipient, name, phone, vcardOverride string) SendResult {
-	if !c.isConnected() {
+	if !c.IsConnected() {
 		return SendResult{Success: false, Message: "Not connected to WhatsApp"}
 	}
 	if name == "" && phone == "" && vcardOverride == "" {
@@ -288,7 +279,7 @@ func (c *Client) SendContactCard(ctx context.Context, recipient, name, phone, vc
 	}
 	applyDisappearingTimer(msg, timer)
 
-	resp, err := c.sendMessageWithSession(ctx, wa, recipientJID, msg)
+	resp, err := c.dispatchNewMessage(ctx, wa, recipientJID, msg)
 	if err != nil {
 		return SendResult{Success: false, Message: fmt.Sprintf("Error sending contact card: %v", err)}
 	}

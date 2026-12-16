@@ -25,20 +25,13 @@ func (s *Store) QueueCalendarEventEdit(ctx context.Context, edit PendingCalendar
 		return 0, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO pending_calendar_event_edits
-		(owner_jid, chat_jid, sender_jid, message_id, is_from_me, timestamp, payload)
-		VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+	if _, err := tx.ExecContext(ctx, `INSERT INTO pending_envelopes
+		(kind,owner_jid, chat_jid, sender_jid, message_id, is_from_me, timestamp, payload)
+		VALUES ('event', ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
 		edit.OwnerJID, edit.ChatJID, edit.SenderJID, edit.MessageID, edit.FromMe, utcTimestampText(edit.Timestamp), edit.Payload); err != nil {
 		return 0, err
 	}
-	result, err := tx.ExecContext(ctx, `DELETE FROM pending_calendar_event_edits WHERE receipt IN (
-		SELECT receipt FROM pending_calendar_event_edits WHERE owner_jid = ? ORDER BY receipt
-		LIMIT MAX(0, (SELECT COUNT(*) FROM pending_calendar_event_edits WHERE owner_jid = ?) - 1000)
-	)`, edit.OwnerJID, edit.OwnerJID)
-	if err != nil {
-		return 0, err
-	}
-	evicted, err := result.RowsAffected()
+	evicted, err := trimPending(ctx, tx, "event", edit.OwnerJID)
 	if err != nil {
 		return 0, err
 	}
@@ -49,7 +42,7 @@ func (s *Store) QueueCalendarEventEdit(ctx context.Context, edit PendingCalendar
 // observed chat and its known alias.
 func (s *Store) PendingCalendarEventEdits(ctx context.Context, owner, chat string) ([]PendingCalendarEventEdit, error) {
 	query := `SELECT receipt, chat_jid, sender_jid, message_id, is_from_me, timestamp, payload
-		FROM pending_calendar_event_edits WHERE owner_jid = ?`
+		FROM pending_envelopes WHERE kind='event' AND owner_jid = ?`
 	args := []any{owner}
 	if chat != "" {
 		forms, err := s.JIDForms(ctx, chat)
@@ -78,7 +71,7 @@ func (s *Store) PendingCalendarEventEdits(ctx context.Context, owner, chat strin
 }
 
 func (s *Store) DropCalendarEventEdit(ctx context.Context, edit PendingCalendarEventEdit) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM pending_calendar_event_edits WHERE owner_jid = ? AND receipt = ?`, edit.OwnerJID, edit.ReceiptID)
+	_, err := s.db.ExecContext(ctx, dropEventReceipt, edit.OwnerJID, edit.ReceiptID)
 	return err
 }
 
@@ -97,4 +90,28 @@ func (s *Store) HasCalendarEvent(ctx context.Context, chat, id string) (bool, er
 	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE event_json IS NOT NULL
 		AND id = ? AND chat_jid IN (?`+strings.Repeat(", ?", len(forms)-1)+`))`, args...).Scan(&found)
 	return found, err
+}
+
+const dropEventReceipt = `DELETE FROM pending_envelopes WHERE kind='event' AND owner_jid = ? AND receipt = ?`
+
+// CompleteCalendarEventEdit consumes only this snapshot. If it has since been
+// evicted or replaced it cannot update the original. A failed update rolls back the acknowledgement.
+func (s *Store) CompleteCalendarEventEdit(ctx context.Context, p PendingCalendarEventEdit, id string, author Author, content string, event CalendarEvent) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	r, err := tx.ExecContext(ctx, dropEventReceipt, p.OwnerJID, p.ReceiptID)
+	if err != nil {
+		return err
+	}
+	n, err := r.RowsAffected()
+	if err != nil || n == 0 {
+		return err
+	}
+	if _, err := s.applyCalendarEventEdit(ctx, tx, p.ChatJID, id, author, content, event, p.Timestamp); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

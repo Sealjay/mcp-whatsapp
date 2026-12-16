@@ -469,7 +469,9 @@ Common problems:
 - **No messages loading:** the initial sync can take several minutes and depends on the phone. Check `get_status`, then use `request_sync` on a chat that has a cached message.
 - **`ffmpeg not found`:** `send_audio_message` needs ffmpeg on `PATH` to convert non-Opus audio. Use `send_file` for raw audio instead.
 - **Reset from `/pair`:** re-pair the same account to keep its history. To switch accounts, stop the daemon and run it with a fresh `-store` directory. Keep the original directory to return to that account.
-- **Upgrade a populated store:** stop the daemon and verify that the archive belongs to its saved WhatsApp account. Run `whatsapp-mcp -store DIR login -adopt-legacy-store` once, then restart `serve` with the same store. Adoption records your confirmation and exits without connecting. If you cannot establish which account owns the archive, or the saved session is missing, preserve the directory and use a fresh store.
+- **Upgrading the cache:** stop the daemon and its supervisor and back up the whole `-store` directory privately before starting the new binary. On first open, it migrates `messages.db` in one transaction; a large cache can take longer to open. No re-pairing or manual SQL is needed. If migration fails, keep the store and investigate the error rather than rebuilding it.
+- **Rolling back:** do not point an older binary at the migrated directory. Stop the daemon, preserve the newer store separately, and use a copy of the complete pre-upgrade backup with the old binary. That backup cannot protect against duplicate sends made after it was taken; check WhatsApp before retrying any such send.
+- **Legacy cache without a recorded owner:** only if prompted, verify that the archive belongs to the saved WhatsApp account, then run `whatsapp-mcp -store DIR login -adopt-legacy-store` and restart `serve`. Adoption records ownership; it is not a schema migration. If ownership is uncertain or the saved session is missing, preserve the directory and use a fresh store.
 
 ### Last resort: rebuild the local store
 

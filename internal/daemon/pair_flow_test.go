@@ -356,3 +356,131 @@ func TestPairRun_WaitReady(t *testing.T) {
 		t.Fatalf("ended session: want errPairingEnded, got %v", err)
 	}
 }
+
+func (f *fakeCodeDriver) NewCandidate(context.Context) (Candidate, error) { return f, nil }
+
+// Model the SDK reconnect gap: the candidate which reports success must stay
+// alive and listening until a later remote logout or daemon shutdown.
+type candidateFixture struct {
+	*fakePairDriver
+	ctx          context.Context
+	paired       func()
+	expire       func(error)
+	acceptErr    error
+	acceptHook   func(context.Context) error
+	disconnected atomic.Bool
+}
+
+func (c *candidateFixture) Start(ctx context.Context, qr func(string), paired func(), expire func(error)) error {
+	c.ctx, c.paired, c.expire = ctx, paired, expire
+	qr("fixture")
+	return nil
+}
+func (c *candidateFixture) Accept(ctx context.Context) error {
+	if c.acceptHook != nil {
+		return c.acceptHook(ctx)
+	}
+	return c.acceptErr
+}
+func (c *candidateFixture) Disconnect() { c.disconnected.Store(true) }
+func (c *candidateFixture) PairPhone(context.Context, string) (string, error) {
+	return "active code", nil
+}
+
+type lifecycleDriver struct {
+	*fakePairDriver
+	candidates []*candidateFixture
+}
+
+func (d *lifecycleDriver) NewCandidate(context.Context) (Candidate, error) {
+	c := d.candidates[0]
+	d.candidates = d.candidates[1:]
+	return c, nil
+}
+func TestCandidateLifetimeAcrossExpiryAndAdoption(t *testing.T) {
+	first, second := &candidateFixture{}, &candidateFixture{}
+	d := &lifecycleDriver{newFakePairDriver(false), []*candidateFixture{first, second}}
+	f := newPairFlow(d, NewPairCache())
+	paired := 0
+	f.bind(t.Context(), func() { paired++ })
+	if err := f.start(); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := f.PairPhone(t.Context(), "12345678"); code != "active code" || err != nil {
+		t.Fatal(code, err)
+	}
+	first.expire(nil)
+	if first.ctx.Err() == nil || !f.cache.Expired() {
+		t.Fatal("expired attempt remained live")
+	}
+	if err := f.start(); err != nil {
+		t.Fatal(err)
+	}
+	first.Disconnect()
+	first.paired()
+	first.expire(nil)
+	if second.disconnected.Load() || second.ctx.Err() != nil || paired != 0 || f.cache.Expired() {
+		t.Fatal("stale cleanup changed the replacement")
+	}
+	second.paired()
+	if paired != 1 || !f.cache.Paired() || second.disconnected.Load() || second.ctx.Err() != nil {
+		t.Fatal("adoption cancelled or disconnected the SDK reconnect")
+	}
+	if _, err := f.PairPhone(t.Context(), "12345678"); err == nil {
+		t.Fatal("adopted session still handles pairing requests")
+	}
+	f.stop()
+	if !second.disconnected.Load() || second.ctx.Err() == nil {
+		t.Fatal("shutdown leaked adopted socket")
+	}
+}
+func TestCandidateOwnershipFailureBlocksMCP(t *testing.T) {
+	c := &candidateFixture{acceptErr: errors.New("fixture ownership failure")}
+	d := &lifecycleDriver{newFakePairDriver(false), []*candidateFixture{c}}
+	f := newPairFlow(d, NewPairCache())
+	f.bind(t.Context(), func() { t.Fatal("ownership failure reported success") })
+	if err := f.start(); err != nil {
+		t.Fatal(err)
+	}
+	c.paired()
+	if !c.disconnected.Load() || c.ctx.Err() == nil || !f.blocked() || f.cache.Paired() || f.pairingError() == nil {
+		t.Fatal("ownership failure left socket or MCP available")
+	}
+	if _, err := f.ensure(); err == nil {
+		t.Fatal("ownership failure allowed another attempt")
+	}
+}
+
+func TestAcceptDoesNotHoldLockAgainstStopOrBlocked(t *testing.T) {
+	started := make(chan struct{})
+	c := &candidateFixture{
+		acceptHook: func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	d := &lifecycleDriver{newFakePairDriver(false), []*candidateFixture{c}}
+	f := newPairFlow(d, NewPairCache())
+	f.bind(t.Context(), func() { t.Fatal("cancelled accept reported success") })
+	if err := f.start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		c.paired()
+		close(done)
+	}()
+	<-started
+
+	// f.blocked() and f.stop() must not deadlock while Accept is blocked.
+	if f.blocked() {
+		t.Fatal("unexpected blocked state while Accept in progress")
+	}
+	f.stop()
+	<-done
+
+	if !c.disconnected.Load() || c.ctx.Err() == nil || f.cache.Paired() {
+		t.Fatal("stop during Accept did not clean up candidate or prevent adoption")
+	}
+}

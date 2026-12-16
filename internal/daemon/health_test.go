@@ -59,7 +59,7 @@ func TestPublicHealthAndReadiness(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("paired and connected: got %d", res.StatusCode)
 	}
-	s.Cache().Reset()
+	s.flow.reset()
 	res, err = http.Get("http://" + s.BoundAddr() + "/readyz")
 	if err != nil {
 		t.Fatal(err)

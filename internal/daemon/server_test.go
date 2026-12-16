@@ -42,7 +42,7 @@ func newFakePairDriver(initiallyLoggedIn bool) *fakePairDriver {
 
 func (f *fakePairDriver) IsLoggedIn() bool { return f.loggedIn }
 
-func (f *fakePairDriver) StartPairing(ctx context.Context, onQR func(string), onSuccess func(), onExpired func()) error {
+func (f *fakePairDriver) Start(ctx context.Context, onQR func(string), onSuccess func(), onExpired func(error)) error {
 	f.starts.Add(1)
 	f.qrSeen.Store(false)
 	if f.startErr != nil {
@@ -62,7 +62,7 @@ func (f *fakePairDriver) StartPairing(ctx context.Context, onQR func(string), on
 				return
 			case <-f.expCh:
 				f.qrSeen.Store(false)
-				onExpired()
+				onExpired(nil)
 				return
 			}
 		}
@@ -70,7 +70,7 @@ func (f *fakePairDriver) StartPairing(ctx context.Context, onQR func(string), on
 	return nil
 }
 
-func (f *fakePairDriver) Connect(ctx context.Context, onLoggedOut func()) error {
+func (f *fakePairDriver) Connect(ctx context.Context, _ bool, onLoggedOut func()) error {
 	f.connects.Add(1)
 	go func() {
 		select {
@@ -109,7 +109,7 @@ func waitFor(t *testing.T, pred func() bool, msg string) {
 // newTestServer constructs a Server wired to a fake driver, binding to an
 // OS-assigned loopback port so tests can run in parallel without port
 // collisions.
-func newTestServer(t *testing.T, drv pairDriver) *Server {
+func newTestServer(t *testing.T, drv Driver) *Server {
 	t.Helper()
 	s, err := New(Config{
 		Addr:   "127.0.0.1:0",
@@ -340,7 +340,10 @@ func TestMCPDeadlineMiddleware(t *testing.T) {
 	} {
 		rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
 		start := time.Now()
-		mcpDeadlineMiddleware(next).ServeHTTP(rec, httptest.NewRequest(test.method, test.path, nil))
+		mux := http.NewServeMux()
+		mountMCP(mux, next)
+		mux.Handle("/pair/reset", next)
+		mux.ServeHTTP(rec, httptest.NewRequest(test.method, test.path, nil))
 		if rec.Code != http.StatusNoContent {
 			t.Fatalf("%s %s status = %d", test.method, test.path, rec.Code)
 		}
@@ -386,3 +389,11 @@ func TestAllowlistDisablesPairing(t *testing.T) {
 		t.Fatal("pairing restarted")
 	}
 }
+
+func (f *fakePairDriver) IsConnected() bool { return false }
+func (f *fakePairDriver) PairPhone(context.Context, string) (string, error) {
+	return "", errors.New("phone pairing not supported")
+}
+
+func (f *fakePairDriver) NewCandidate(context.Context) (Candidate, error) { return f, nil }
+func (f *fakePairDriver) Accept(context.Context) error                    { return nil }

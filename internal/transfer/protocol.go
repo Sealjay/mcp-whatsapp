@@ -1,16 +1,17 @@
 package transfer
 
 import (
+	"github.com/sealjay/mcp-whatsapp/internal/security"
+	"github.com/sealjay/mcp-whatsapp/internal/transfer/port"
+
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"time"
 )
@@ -22,7 +23,7 @@ const (
 	CapabilitiesPath = "/capabilities"
 
 	GrantTTL              = 5 * time.Minute
-	MaxImportBytes        = 32 << 20
+	MaxImportBytes        = port.MaxImportBytes
 	maxLinks              = 128
 	adapterInstanceHeader = "X-Transfer-Adapter-Instance"
 )
@@ -52,19 +53,6 @@ type ImportRequest struct {
 
 type ImportAdmission struct {
 	ID string `json:"id"`
-}
-
-func validBearer(r *http.Request, token string) bool {
-	want := sha256.Sum256([]byte("Bearer " + token))
-	got := sha256.Sum256([]byte(r.Header.Get("Authorization")))
-	return subtle.ConstantTimeCompare(want[:], got[:]) == 1
-}
-
-// IsLoopbackLiteral excludes DNS names so the bind and dial cannot resolve
-// differently after configuration is checked.
-func IsLoopbackLiteral(addr string) bool {
-	host, port, err := net.SplitHostPort(addr)
-	return err == nil && port != "" && net.ParseIP(host).IsLoopback()
 }
 
 // FetchCapabilities reads the daemon's send policy during adapter startup.
@@ -98,7 +86,7 @@ func FetchCapabilities(ctx context.Context, rawURL, token string) (Capabilities,
 
 func parseBackendURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "http" || !IsLoopbackLiteral(u.Host) || u.User != nil ||
+	if err != nil || u.Scheme != "http" || !security.IsLoopbackLiteral(u.Host) || u.User != nil ||
 		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return nil, errors.New("backend must be an HTTP origin with a literal loopback address and port")
 	}
@@ -107,12 +95,8 @@ func parseBackendURL(raw string) (*url.URL, error) {
 
 func backendHTTPClient() *http.Client {
 	return &http.Client{
-		Transport: &http.Transport{
-			DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-			MaxIdleConnsPerHost: 4,
-			IdleConnTimeout:     30 * time.Second,
-		},
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+		Transport:     security.NewSafeHTTPTransport(netip.Addr.IsLoopback),
+		CheckRedirect: security.RejectRedirect,
 	}
 }
 

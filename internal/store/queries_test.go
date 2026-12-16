@@ -281,7 +281,7 @@ func TestGetSenderName(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 
-	got := s.GetSenderName(ctx, "447700000001@s.whatsapp.net")
+	got := s.SenderNames(ctx, []Message{{Sender: "447700000001@s.whatsapp.net"}})["447700000001@s.whatsapp.net"]
 	if got != "Alice" {
 		t.Fatalf("expected Alice, got %q", got)
 	}
@@ -322,7 +322,7 @@ func TestGetSenderName_AddressBook(t *testing.T) {
 	ctx := context.Background()
 
 	// No chats row for this JID — the name must come from whatsmeow_contacts.
-	if got := s.GetSenderName(ctx, "919900000000@s.whatsapp.net"); got != "Jane Smith Delhi" {
+	if got := s.SenderNames(ctx, []Message{{Sender: "919900000000@s.whatsapp.net"}})["919900000000@s.whatsapp.net"]; got != "Jane Smith Delhi" {
 		t.Fatalf("expected address-book name, got %q", got)
 	}
 }
@@ -332,7 +332,7 @@ func TestGetSenderName_AddressBookWithBareSender(t *testing.T) {
 	ctx := context.Background()
 
 	for _, sender := range []string{"919900000000", "919900000000:2", "919900000000:2@s.whatsapp.net"} {
-		if got := s.GetSenderName(ctx, sender); got != "Jane Smith Delhi" {
+		if got := s.SenderNames(ctx, []Message{{Sender: sender}})[sender]; got != "Jane Smith Delhi" {
 			t.Fatalf("sender %q address-book name = %q, want Jane Smith Delhi", sender, got)
 		}
 	}
@@ -542,7 +542,7 @@ func TestNormalizeStoredTimestampPrecision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := normalizeStoredTimestampPrecision(s.db); err != nil {
+	if err := migrateSchema(s.db); err != nil {
 		t.Fatal(err)
 	}
 	var raw string
@@ -569,7 +569,7 @@ func TestListMessagesTimezoneOffsetBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := normalizeStoredTimestampPrecision(s.db); err != nil {
+	if err := migrateSchema(s.db); err != nil {
 		t.Fatal(err)
 	}
 
@@ -660,5 +660,5 @@ func TestContextDoesNotIncludeTargetAsItsOwnNeighbour(t *testing.T) {
 	if err != nil || len(msgs) != 3 || msgs[0].ID != "first" || msgs[1].ID != "self" || msgs[2].ID != "last" {
 		t.Fatalf("list: %+v, %v", msgs, err)
 	}
-	t.Logf("%s", s.FormatMessagesList(t.Context(), msgs, true))
+	t.Logf("messages: %+v", msgs)
 }

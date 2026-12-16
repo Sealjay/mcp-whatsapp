@@ -2,7 +2,7 @@ package store
 
 import (
 	"context"
-	"database/sql"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"time"
@@ -34,54 +34,77 @@ func (s *Store) RecordReaction(ctx context.Context, owner, chat, messageID, reac
 	return err
 }
 
-func (s *Store) reactionRows(ctx context.Context, owner string, forms []string, messageID string) ([]reactionRow, error) {
-	clause, args := chatJIDsInClause("chat_jid", forms)
-	rows, err := s.db.QueryContext(ctx, `SELECT reactor_jid, emoji, COALESCE(event_at,''), envelope_id FROM message_reactions WHERE owner_jid=? AND message_id=? AND `+clause, append([]any{owner, messageID}, args...)...)
+type reactionRow struct{ reactor, emoji, at, envelope string }
+
+// One row per permitted physical target; index identifies the logical page row.
+type reactionTarget struct {
+	Index    int
+	Chat, ID string
+}
+
+func (s *Store) reactionPage(ctx context.Context, targets []reactionTarget) (map[int][]ReactionSummary, error) {
+	if len(targets) == 0 {
+		return nil, nil
+	}
+	data, err := json.Marshal(targets)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT json_extract(p.value,'$.Index'),r.owner_jid,r.reactor_jid,r.emoji,COALESCE(r.event_at,''),r.envelope_id FROM json_each(?) p JOIN message_reactions r ON r.chat_jid=json_extract(p.value,'$.Chat') AND r.message_id=json_extract(p.value,'$.ID') WHERE r.owner_jid=(SELECT value FROM meta WHERE key=?)`, string(data), cacheOwnerKey)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var result []reactionRow
+	byTarget := map[int][]reactionRow{}
+	var owner string
+	var users []string
 	for rows.Next() {
+		var i int
 		var r reactionRow
-		if err := rows.Scan(&r.reactor, &r.emoji, &r.at, &r.envelope); err != nil {
+		if err := rows.Scan(&i, &owner, &r.reactor, &r.emoji, &r.at, &r.envelope); err != nil {
 			return nil, err
 		}
-		result = append(result, r)
+		byTarget[i] = append(byTarget[i], r)
+		users = append(users, r.reactor)
 	}
-	return result, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	aliases := s.pageAliases(ctx, append(users, owner))
+	out := map[int][]ReactionSummary{}
+	for i, rs := range byTarget {
+		out[i] = summariseReactions(canonicalUser(owner, aliases), rs, aliases)
+	}
+	return out, nil
 }
-
-type reactionRow struct{ reactor, emoji, at, envelope string }
-
-func (s *Store) reactionSummary(ctx context.Context, forms []string, messageID string) ([]ReactionSummary, bool, error) {
-	var owner string
-	if err := s.db.QueryRowContext(ctx, "SELECT value FROM meta WHERE key=?", cacheOwnerKey).Scan(&owner); err != nil {
-		if err == sql.ErrNoRows {
-			return nil, false, nil
+func canonicalUser(jid string, aliases map[string]string) string {
+	if j, err := types.ParseJID(jid); err == nil {
+		jid = j.ToNonAD().String()
+		if j.Server == types.HiddenUserServer && aliases[jid] != "" {
+			jid = aliases[jid]
 		}
-		return nil, false, err
 	}
-	if resolved := s.ResolveLIDToJID(owner); resolved != owner {
-		owner = resolved
+	return jid
+}
+func (s *Store) reactionSummary(ctx context.Context, forms []string, id string) ([]ReactionSummary, bool, error) {
+	var keys []reactionTarget
+	for _, f := range forms {
+		keys = append(keys, reactionTarget{0, f, id})
 	}
-	if jid, err := types.ParseJID(owner); err == nil {
-		owner = jid.ToNonAD().String()
+	result, err := s.reactionPage(ctx, keys)
+	rs := result[0]
+	for _, r := range rs {
+		if r.ByMe {
+			return rs, true, err
+		}
 	}
-	rows, err := s.reactionRows(ctx, owner, forms, messageID)
-	if err != nil {
-		return nil, false, err
-	}
+	return rs, false, err
+}
+func summariseReactions(owner string, rows []reactionRow, aliases map[string]string) []ReactionSummary {
 	// Resolve aliases before dropping removals so stale PN rows cannot revive a LID reaction.
 	winners := map[string]reactionRow{}
 	for _, row := range rows {
-		reactor := row.reactor
-		if resolved := s.ResolveLIDToJID(reactor); resolved != reactor {
-			reactor = resolved
-		}
-		if jid, err := types.ParseJID(reactor); err == nil {
-			reactor = jid.ToNonAD().String()
-		}
+		reactor := canonicalUser(row.reactor, aliases)
 		row.reactor = reactor
 		old, ok := winners[reactor]
 		if !ok || row.at > old.at || (row.at == old.at && row.emoji == "" && old.emoji != "") || (row.at == old.at && (row.emoji == "") == (old.emoji == "") && row.envelope > old.envelope) {
@@ -101,5 +124,5 @@ func (s *Store) reactionSummary(ctx context.Context, forms []string, messageID s
 		summaries = append(summaries, ReactionSummary{Emoji: emoji, Count: count, ByMe: own == emoji})
 	}
 	sort.Slice(summaries, func(i, j int) bool { return summaries[i].Emoji < summaries[j].Emoji })
-	return summaries, own != "", nil
+	return summaries
 }

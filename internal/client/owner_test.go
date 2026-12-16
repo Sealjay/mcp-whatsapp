@@ -30,10 +30,10 @@ func TestPairingSessionChecksRecordedAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if session.waClient().Store == c.waClient().Store {
+	if session.wa.Store == c.waClient().Store {
 		t.Fatal("pairing session reused the primary device")
 	}
-	callback := session.waClient().PrePairCallback
+	callback := session.wa.PrePairCallback
 	sameAccount := types.JID{User: "101", Server: types.DefaultUserServer, Device: 8}
 	if !callback(sameAccount, "", "") {
 		t.Fatalf("same account rejected: %v", session.PairOwnershipError())
@@ -43,7 +43,7 @@ func TestPairingSessionChecksRecordedAccount(t *testing.T) {
 		t.Fatalf("different account: %v", session.PairOwnershipError())
 	}
 	bootstrap := c.waClient()
-	sdkCandidate := session.waClient()
+	sdkCandidate := session.wa
 	sdkCandidate.Store.ID = &otherAccount
 	if err := c.AcceptPairing(ctx, session); !errors.Is(err, store.ErrStoreOwnerMismatch) || c.waClient() != bootstrap {
 		t.Fatalf("ownership failure replaced bootstrap client: %v", err)

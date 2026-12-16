@@ -57,12 +57,12 @@ func (s *Store) ListCalendarEvents(ctx context.Context, params ListCalendarEvent
 		if err != nil {
 			return nil, err
 		}
-		clause, values := chatJIDsInClause("messages.chat_jid", forms)
+		clause, values := inClause("messages.chat_jid", forms)
 		where += " AND " + clause
 		args = append(args, values...)
 	}
 	if params.AllowedChats != nil {
-		clause, values := chatJIDsInClause("messages.chat_jid", params.AllowedChats)
+		clause, values := inClause("messages.chat_jid", params.AllowedChats)
 		where += " AND " + clause
 		args = append(args, values...)
 	}

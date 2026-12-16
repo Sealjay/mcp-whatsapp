@@ -35,7 +35,7 @@ func TestStickerLiveHistoryAndOutgoing(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := sha256.Sum256(data)
-	c.stickerUpload = func(_ context.Context, payload []byte, kind whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+	stub(c).stickerUpload = func(_ context.Context, payload []byte, kind whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
 		if kind != whatsmeow.MediaImage || !bytes.Equal(payload, data) {
 			t.Fatal("upload changed the media encryption type or the sticker bytes")
 		}
@@ -44,7 +44,7 @@ func TestStickerLiveHistoryAndOutgoing(t *testing.T) {
 			FileSHA256: digest[:], FileEncSHA256: digest[:], FileLength: uint64(len(payload)),
 		}, nil
 	}
-	result := c.sendPrepared(ctx, c.waClient(), aliceJID, SendMediaOptions{Recipient: aliceJID.String(), MediaPath: path, AsSticker: true}, false)
+	result := c.sendPrepared(ctx, c.waClient(), aliceJID, SendMediaOptions{Recipient: aliceJID.String(), MediaPath: path, AsSticker: true})
 	if !result.Success || result.ID != "SENT-1" || len(*sent) != 1 {
 		t.Fatalf("sticker send: %+v", result)
 	}
@@ -60,7 +60,7 @@ func TestStickerLiveHistoryAndOutgoing(t *testing.T) {
 	history.StickerMessage.URL = nil
 	runHistorySync(c, chat, historyMsg(historyKey(chat, "history-sticker", false, ""), history))
 	corrupt := true
-	c.downloadMedia = func(_ context.Context, d whatsmeow.DownloadableMessage) ([]byte, error) {
+	stub(c).downloadMedia = func(_ context.Context, d whatsmeow.DownloadableMessage) ([]byte, error) {
 		if d.(*MediaDownloader).GetMediaType() != whatsmeow.MediaImage || d.GetDirectPath() != "/sticker" {
 			t.Fatal("download used the wrong media encryption type or locator")
 		}

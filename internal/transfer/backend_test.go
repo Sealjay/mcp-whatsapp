@@ -14,21 +14,21 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sealjay/mcp-whatsapp/internal/client"
+	"github.com/sealjay/mcp-whatsapp/internal/transfer/port"
 )
 
 type backendTestClient struct {
-	media client.PreparedTransferMedia
-	admit func(context.Context, client.SendMediaOptions, bool) (client.AdmittedTransferSend, error)
+	media port.PreparedTransferMedia
+	admit func(context.Context, port.SendOptions, bool) (port.AdmittedTransferSend, error)
 }
 
-func (c backendTestClient) AdmitTransferSend(ctx context.Context, opts client.SendMediaOptions, markRead bool) (client.AdmittedTransferSend, error) {
+func (c backendTestClient) AdmitTransferSend(ctx context.Context, opts port.SendOptions, markRead bool) (port.AdmittedTransferSend, error) {
 	return c.admit(ctx, opts, markRead)
 }
 
-func (c backendTestClient) PrepareTransferMedia(context.Context, string, string) (client.PreparedTransferMedia, error) {
-	if c.media.Open == nil {
-		return client.PreparedTransferMedia{}, errors.New("media unavailable")
+func (c backendTestClient) PrepareTransferMedia(context.Context, string, string) (port.PreparedTransferMedia, error) {
+	if c.media.MediaFile == nil {
+		return port.PreparedTransferMedia{}, errors.New("media unavailable")
 	}
 	return c.media, nil
 }
@@ -38,16 +38,17 @@ func TestBackendConsumesImportOnceAndCleansStage(t *testing.T) {
 	const token = "private-backend-token"
 	sends, admissions := 0, 0
 	valid := true
-	c := backendTestClient{admit: func(_ context.Context, opts client.SendMediaOptions, markRead bool) (client.AdmittedTransferSend, error) {
+	c := backendTestClient{admit: func(_ context.Context, opts port.SendOptions, markRead bool) (port.AdmittedTransferSend, error) {
 		admissions++
 		if opts.Recipient != "447700000001" || opts.Caption != "sample" || !opts.ViewOnce || !markRead {
 			t.Fatalf("wrong admitted options: %+v, %t", opts, markRead)
 		}
-		return client.AdmittedTransferSend{
-			Valid: func() bool { return valid },
-			Send: func(_ context.Context, path string) client.SendResult {
+		return testAdmission{
+			valid: func() bool { return valid },
+			send: func(_ context.Context, file *os.File) port.SendResult {
 				sends++
-				data, err := os.ReadFile(path)
+				path := file.Name()
+				data, err := io.ReadAll(file)
 				if err != nil || string(data) != "synthetic PDF data" ||
 					filepath.Base(path) != "receipt.pdf" || filepath.Dir(filepath.Dir(path)) != root {
 					t.Fatalf("wrong staged file: %q, %q, %v", path, data, err)
@@ -56,7 +57,7 @@ func TestBackendConsumesImportOnceAndCleansStage(t *testing.T) {
 				if err != nil || info.Mode().Perm() != 0o600 {
 					t.Fatalf("wrong attachment permissions: %v, %v", info, err)
 				}
-				return client.SendResult{Success: true, Message: "sent", ID: "message-id"}
+				return port.SendResult{Success: true, Message: "sent", ID: "message-id"}
 			},
 		}, nil
 	}}
@@ -100,7 +101,7 @@ func TestBackendConsumesImportOnceAndCleansStage(t *testing.T) {
 
 	path := newAdmission()
 	w := request(handler, http.MethodPost, path, strings.NewReader("synthetic PDF data"), true)
-	var result client.SendResult
+	var result port.SendResult
 	if err := json.Unmarshal(w.Body.Bytes(), &result); w.Code != http.StatusOK || err != nil || !result.Success || result.ID != "message-id" {
 		t.Fatalf("upload returned %d %q: %v", w.Code, w.Body, err)
 	}
@@ -159,14 +160,13 @@ func TestBackendMediaClaimIsAtomic(t *testing.T) {
 	}
 	opens := make(chan struct{}, 2)
 	start := make(chan struct{})
-	handler := NewBackend(backendTestClient{media: client.PreparedTransferMedia{
+	handler := NewBackend(backendTestClient{media: port.PreparedTransferMedia{
 		Filename: "letter.pdf", Size: int64(len(payload)),
-		Check: func(ctx context.Context) error { return ctx.Err() },
-		Open: func(context.Context) (*os.File, error) {
+		MediaFile: testFile(func(context.Context) (*os.File, error) {
 			opens <- struct{}{}
 			<-start
 			return os.Open(path)
-		},
+		}),
 	}}, token, root, false)
 
 	request := func(ctx context.Context, method, path string) *httptest.ResponseRecorder {
@@ -208,3 +208,16 @@ func TestBackendMediaClaimIsAtomic(t *testing.T) {
 		t.Fatalf("GET statuses = %d, %d; winner body %q", first.Code, second.Code, first.Body)
 	}
 }
+
+type testAdmission struct {
+	valid func() bool
+	send  func(context.Context, *os.File) port.SendResult
+}
+
+func (a testAdmission) Valid() bool                                          { return a.valid() }
+func (a testAdmission) Send(ctx context.Context, p *os.File) port.SendResult { return a.send(ctx, p) }
+
+type testFile func(context.Context) (*os.File, error)
+
+func (f testFile) Check(ctx context.Context) error            { return ctx.Err() }
+func (f testFile) Open(ctx context.Context) (*os.File, error) { return f(ctx) }

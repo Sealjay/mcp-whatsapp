@@ -7,8 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/sealjay/mcp-whatsapp/internal/client"
 )
 
 type fakeResetter struct {
@@ -29,7 +27,7 @@ func newTestHandlers(paired bool, qr string, err error) (*pairHandlers, *fakeRes
 		cache.SetQR(qr)
 	}
 	reset := &fakeResetter{err: err}
-	h := newPairHandlers(cache, reset, nil)
+	h := newPairHandlers(newPairFlow(nil, cache), reset, nil)
 	return h, reset
 }
 
@@ -89,7 +87,7 @@ func TestHandlePairPage_RefreshKeepsCSRFToken(t *testing.T) {
 
 func TestHandlePairPage_Expired(t *testing.T) {
 	h, _ := newTestHandlers(false, "abc", nil)
-	h.cache.SetExpired()
+	h.flow.cache.SetExpired()
 	w := httptest.NewRecorder()
 	h.handlePairPage(w, httptest.NewRequest(http.MethodGet, "/pair", nil))
 	body := w.Body.String()
@@ -169,7 +167,7 @@ func TestHandlePairReset_POST_CallsLogoutAndRedirects(t *testing.T) {
 	if loc := w.Header().Get("Location"); loc != "/pair" {
 		t.Fatalf("location: want /pair, got %q", loc)
 	}
-	if h.cache.Paired() {
+	if h.flow.cache.Paired() {
 		t.Fatal("cache should be reset after Logout")
 	}
 }
@@ -301,7 +299,7 @@ func TestPairReset_RateLimited(t *testing.T) {
 func TestPairTemplate_EscapesToken(t *testing.T) {
 	cache := NewPairCache()
 	cache.SetPaired()
-	h := newPairHandlers(cache, &fakeResetter{}, nil)
+	h := newPairHandlers(newPairFlow(nil, cache), &fakeResetter{}, nil)
 
 	// Inject a CSRFToken containing a script tag to verify html/template escapes it.
 	// We need to call the template directly since the handler doesn't set CSRFToken yet.
@@ -335,7 +333,7 @@ func (f *fakePairCoder) PairPhone(_ context.Context, _ string) (string, error) {
 
 func TestHandlePairCode_Success(t *testing.T) {
 	cache := NewPairCache()
-	h := newPairHandlers(cache, &fakeResetter{}, &fakePairCoder{code: "ABCD1234"})
+	h := newPairHandlers(newPairFlow(nil, cache), &fakeResetter{}, &fakePairCoder{code: "ABCD1234"})
 	h.csrfToken = "tok"
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/pair/code", strings.NewReader("csrf_token=tok&phone=+919876543210"))
@@ -354,7 +352,7 @@ func TestHandlePairCode_Success(t *testing.T) {
 
 func TestHandlePairCode_RateLimited(t *testing.T) {
 	cache := NewPairCache()
-	h := newPairHandlers(cache, &fakeResetter{}, &fakePairCoder{})
+	h := newPairHandlers(newPairFlow(nil, cache), &fakeResetter{}, &fakePairCoder{})
 	// Burst is 1; the first request consumes it (it fails CSRF first, but the
 	// limiter has already allowed and spent its token), so the next is 429.
 	w := httptest.NewRecorder()
@@ -368,7 +366,7 @@ func TestHandlePairCode_RateLimited(t *testing.T) {
 
 func TestHandlePairCode_NoCoder(t *testing.T) {
 	cache := NewPairCache()
-	h := newPairHandlers(cache, &fakeResetter{}, nil)
+	h := newPairHandlers(newPairFlow(nil, cache), &fakeResetter{}, nil)
 	w := httptest.NewRecorder()
 	h.handlePairCode(w, httptest.NewRequest(http.MethodPost, "/pair/code", strings.NewReader("phone=919876543210")))
 	if w.Code != http.StatusNotImplemented {
@@ -378,7 +376,7 @@ func TestHandlePairCode_NoCoder(t *testing.T) {
 
 func TestHandlePairCode_InvalidPhone(t *testing.T) {
 	cache := NewPairCache()
-	h := newPairHandlers(cache, &fakeResetter{}, &fakePairCoder{})
+	h := newPairHandlers(newPairFlow(nil, cache), &fakeResetter{}, &fakePairCoder{})
 	h.csrfToken = "tok"
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/pair/code", strings.NewReader("csrf_token=tok&phone=0123456"))
@@ -400,7 +398,7 @@ func TestHandlePairCode_InvalidPhone(t *testing.T) {
 
 func TestHandlePairCode_PairPhoneErrorPreservesInput(t *testing.T) {
 	cache := NewPairCache()
-	h := newPairHandlers(cache, &fakeResetter{}, &fakePairCoder{err: errors.New("pairing unavailable")})
+	h := newPairHandlers(newPairFlow(nil, cache), &fakeResetter{}, &fakePairCoder{err: errors.New("pairing unavailable")})
 	h.csrfToken = "tok"
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/pair/code", strings.NewReader("csrf_token=tok&phone=+919876543210"))
@@ -430,10 +428,10 @@ func TestNormalizePairingPhone(t *testing.T) {
 }
 
 func TestFormatPairingCode(t *testing.T) {
-	if got := client.FormatPairingCode("ABCD1234"); got != "ABCD-1234" {
+	if got := formatPairingCode("ABCD1234"); got != "ABCD-1234" {
 		t.Fatalf("want ABCD-1234, got %q", got)
 	}
-	if got := client.FormatPairingCode("SHORT"); got != "SHORT" {
+	if got := formatPairingCode("SHORT"); got != "SHORT" {
 		t.Fatalf("want SHORT unchanged, got %q", got)
 	}
 }

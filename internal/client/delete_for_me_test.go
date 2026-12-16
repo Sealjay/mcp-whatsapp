@@ -29,10 +29,10 @@ func newDeleteForMeClient(t *testing.T) (*Client, *store.Store, *[]appstate.Patc
 	if err := s.StoreChat(bobLID.String(), "Bob", liveTS); err != nil {
 		t.Fatalf("seed chat: %v", err)
 	}
-	c.isConnected = func() bool { return true }
+	stub(c).isConnected = func() bool { return true }
 	sent := &[]appstate.PatchInfo{}
 	var sendErr error
-	c.sendAppState = func(_ context.Context, p appstate.PatchInfo) error {
+	stub(c).sendAppState = func(_ context.Context, p appstate.PatchInfo) error {
 		*sent = append(*sent, p)
 		return sendErr
 	}
@@ -48,7 +48,7 @@ var carolLID = types.NewJID("11112222", types.HiddenUserServer)
 // withGroup answers group-info lookups with the given addressing mode and
 // participants.
 func withGroup(c *Client, mode types.AddressingMode, members ...types.GroupParticipant) {
-	c.groupInfo = func(_ context.Context, jid types.JID) (*types.GroupInfo, error) {
+	stub(c).groupInfo = func(_ context.Context, jid types.JID) (*types.GroupInfo, error) {
 		return &types.GroupInfo{JID: jid, AddressingMode: mode, Participants: members}, nil
 	}
 }
@@ -261,7 +261,7 @@ func TestDeleteForMe_UnknownOutcomeLeavesTheCache(t *testing.T) {
 func TestDeleteForMe_AcceptedWithCacheWriteFailure(t *testing.T) {
 	c, s, _, _ := newDeleteForMeClient(t)
 	cacheText(t, s, aliceJID, "A-1", aliceJID.User, false)
-	c.sendAppState = func(context.Context, appstate.PatchInfo) error {
+	stub(c).sendAppState = func(context.Context, appstate.PatchInfo) error {
 		// Simulate losing access to the cache after the patch is sent.
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
@@ -294,7 +294,7 @@ func TestDeleteMessageWithScope_Refusals(t *testing.T) {
 			name: "not connected",
 			setup: func(t *testing.T, c *Client, s *store.Store) {
 				cacheText(t, s, aliceJID, "A-1", aliceJID.User, false)
-				c.isConnected = func() bool { return false }
+				stub(c).isConnected = func() bool { return false }
 			},
 			chat: aliceJID.String(), id: "A-1", scope: DeleteForMe, want: "not connected",
 		},
@@ -319,7 +319,7 @@ func TestDeleteMessageWithScope_Refusals(t *testing.T) {
 			name: "group info unavailable for a member's message",
 			setup: func(t *testing.T, c *Client, s *store.Store) {
 				cacheText(t, s, groupJID, "G-1", carolJID.User, false)
-				c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
+				stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
 					return nil, errors.New("timed out")
 				}
 			},
@@ -337,7 +337,7 @@ func TestDeleteMessageWithScope_Refusals(t *testing.T) {
 			name: "nil group info",
 			setup: func(t *testing.T, c *Client, s *store.Store) {
 				cacheText(t, s, groupJID, "G-1", carolJID.User, false)
-				c.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) { return nil, nil }
+				stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) { return nil, nil }
 			},
 			chat: groupJID.String(), id: "G-1", scope: DeleteForMe, want: "addressing mode is unknown",
 		},
@@ -345,8 +345,8 @@ func TestDeleteMessageWithScope_Refusals(t *testing.T) {
 			name: "session replaced during group lookup",
 			setup: func(t *testing.T, c *Client, s *store.Store) {
 				cacheText(t, s, groupJID, "G-1", carolJID.User, false)
-				groupInfo := c.groupInfo
-				c.groupInfo = func(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
+				groupInfo := stub(c).groupInfo
+				stub(c).groupInfo = func(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
 					c.replaceWAClient(whatsmeow.NewClient(&wmstore.Device{}, nil))
 					return groupInfo(ctx, jid)
 				}
@@ -520,7 +520,7 @@ func TestTranscribeAudio_RefusesDeletedForMe(t *testing.T) {
 func TestTranscribeAudio_DeletedForMeDuringTranscription(t *testing.T) {
 	c, _ := transcribeFixture(t, "audio")
 	ctx := context.Background()
-	c.transcribeFn = func(context.Context, transcribe.Config, string, string) (transcribe.Result, error) {
+	c.speech.upload = func(context.Context, transcribe.Config, string, []byte, string) (transcribe.Result, error) {
 		if _, err := c.store.MarkDeletedForMe(ctx, trJID, trMsg, deleteMsgTS); err != nil {
 			t.Error(err)
 		}
@@ -539,7 +539,7 @@ func TestTranscribeAudio_DeletedForMeDuringTranscription(t *testing.T) {
 func TestDeleteForMeRefusesBeforeAppStateKeysSync(t *testing.T) {
 	c, s, _, _ := newDeleteForMeClient(t)
 	cacheText(t, s, aliceJID, "A-1", aliceJID.User, false)
-	c.sendAppState = nil // exercise the actual whatsmeow dispatch path
+	stub(c).sendAppState = nil // exercise the actual whatsmeow dispatch path
 	// AppState is deliberately unset. Entering SendAppState would try to
 	// read its version first. The empty key store must stop us before that.
 	c.wa.Store.AppStateKeys = &wmstore.NoopStore{}

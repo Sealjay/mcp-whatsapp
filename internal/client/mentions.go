@@ -24,7 +24,7 @@ func (c *Client) SendWithMentions(ctx context.Context, recipient, message string
 	if err != nil {
 		return SendResult{Message: err.Error()}
 	}
-	if !c.isConnected() {
+	if !c.IsConnected() {
 		return SendResult{Message: "Not connected to WhatsApp"}
 	}
 	wa := c.waClient()
@@ -43,7 +43,7 @@ func (c *Client) SendWithMentions(ctx context.Context, recipient, message string
 	opts := SendMediaOptions{Recipient: recipient, Caption: message, linkPreview: linkPreview}
 	msg := c.textMessage(ctx, opts, mentioned)
 	applyDisappearingTimer(msg, group.DisappearingTimer)
-	return c.sendPayload(ctx, wa, chat, opts, false, msg)
+	return c.sendPayload(ctx, wa, chat, opts, msg)
 }
 
 func parseMentionTargets(mentions []string) ([]types.JID, error) {
@@ -74,20 +74,13 @@ func resolveMentions(group *types.GroupInfo, message string, targets []types.JID
 	mentioned := make([]string, 0, len(targets))
 	seen := make(map[types.JID]bool, len(targets))
 	for i, target := range targets {
-		memberIndex := -1
-		for j, participant := range group.Participants {
-			if participantMatches(participant, target) {
-				if memberIndex >= 0 {
-					return nil, fmt.Errorf("mentions[%d] matches multiple group participants", i)
-				}
-				memberIndex = j
-			}
+		member, err := uniqueParticipant(group, target)
+		if err != nil {
+			return nil, fmt.Errorf("mentions[%d] matches multiple group participants", i)
 		}
-		if memberIndex < 0 {
+		if member == nil {
 			return nil, fmt.Errorf("mentions[%d] is not a member of the target group", i)
 		}
-
-		member := group.Participants[memberIndex]
 		address, server := member.PhoneNumber, types.DefaultUserServer
 		if group.AddressingMode == types.AddressingModeLID {
 			address, server = member.LID, types.HiddenUserServer
@@ -100,10 +93,8 @@ func resolveMentions(group *types.GroupInfo, message string, targets []types.JID
 		}
 		address = address.ToNonAD()
 		if target != address {
-			for j, participant := range group.Participants {
-				if j != memberIndex && participantMatches(participant, address) {
-					return nil, fmt.Errorf("mentions[%d] matches multiple group participants", i)
-				}
+			if _, err := uniqueParticipant(group, address); err != nil {
+				return nil, fmt.Errorf("mentions[%d] matches multiple group participants", i)
 			}
 		}
 		if seen[address] {
