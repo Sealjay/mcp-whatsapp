@@ -283,6 +283,7 @@ Enable with `serve -enable-labels` or `WHATSAPP_MCP_LABELS=1`. Label tools are n
 |---|---|
 | `is_on_whatsapp` | Batch-check which phone numbers are registered on WhatsApp |
 | `get_status` | Diagnose connection problems without retrieving a linking QR |
+| `poll_messages` | Messages in arrival order as JSON, for programs that watch for new ones |
 | `pairing_status` | Check `setup_state` during authorised pairing only. Keep the linking QR secret |
 
 ### Deferred
@@ -311,6 +312,7 @@ Global flags go **before** the subcommand: `./bin/whatsapp-mcp -store /path/to/s
 - `-addr host:port` (env `WHATSAPP_MCP_ADDR`, default `127.0.0.1:8765`).
 - `-allow-remote`: bind a non-loopback address. Requires `WHATSAPP_MCP_TOKEN`, a bearer token for `/mcp` and `/pair/*`; `serve` exits without it. The flag enables the bind but does not configure TLS. When exposing the daemon beyond loopback, use an HTTPS reverse proxy and keep the daemon's upstream on loopback HTTP.
 - `-read-only` (env `WHATSAPP_MCP_READ_ONLY=1`): see [Tool availability by mode](#tool-availability-by-mode). `get_status` reports `read_only`, and MCP instructions report the mode. `-read-only=false` overrides an enabled environment setting; invalid environment values stop startup rather than silently enabling mutation tools.
+- `-send-allowed-chats` (env `WHATSAPP_MCP_SEND_ALLOWED_CHATS`): [restrict sending](#restrict-sending-to-chats) without restricting reading.
 - `-allowed-chats` (env `WHATSAPP_MCP_ALLOWED_CHATS`): restrict tool calls and media reads to the [permitted chats](#restrict-access-to-chats).
 - `-enable-labels` (env `WHATSAPP_MCP_LABELS=1`, default off): enable WhatsApp Business label event capture, one-time initial sync, and four read-only label tools. The flag is set before connecting; it is not changed during a live sync.
 - `-full-history` (env `WHATSAPP_MCP_FULL_HISTORY`): ask for a full history sync when pairing through `/pair`. Also accepted by `login` (see [Full history at pairing](#full-history-at-pairing)).
@@ -346,6 +348,12 @@ Pair the account first. Give `-allowed-chats` a comma-separated list of phone nu
 - **What clients can read:** list and search tools return only permitted chats, including known phone-number and LID aliases. Group discovery lists only permitted groups. Messages show sender identifiers, not names from the private address book. The daemon still caches all chats.
 - **What clients can do:** the daemon refuses other targets. Sender JIDs in replies, reactions and read requests must also be allowed. Backfill requires one verified cached chat address; it refuses ambiguous anchors. Group updates never send fallback direct invitations.
 - **What clients cannot use:** account-wide tools, including blocklist, privacy, presence, status-message, group creation, group joining and labels. Unreviewed tools are unavailable. The daemon disables `/pair`, `pairing_status` and automatic re-pairing, even after logout.
+
+### Restrict sending to chats
+
+Give `-send-allowed-chats` the same kind of list to let tools read everything but change only the listed chats. Sends, replies, reactions, edits, deletions, read receipts, typing indicators and group changes are refused for any other chat. Account-wide changes (blocking, privacy, status message, presence, creating or joining groups) are unavailable. `transcribe_audio` is not affected. A supplied list must contain at least one valid chat. You can combine it with `-allowed-chats`, in which case a chat must be on both lists to be changed. You cannot combine it with `-read-only` or `-transfer-addr`.
+
+For a list that changes while the daemon runs, give `-send-allowed-file` (env `WHATSAPP_MCP_SEND_ALLOWED_FILE`) a JSON file of the form `{"allowFrom": ["15550000001@s.whatsapp.net"], "groups": {"120363000000000001@g.us": {}}}`. It is re-read on every check and never written. A missing or invalid file allows nothing. Chats from `-send-allowed-chats` are allowed too. In a container, mount the file's directory rather than the file, so that editors which replace the file keep working.
 
 ### Link previews
 

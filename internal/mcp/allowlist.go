@@ -45,7 +45,9 @@ type jidFormsResolver interface {
 
 // chatAllowlist holds the configured chats in canonical form.
 type chatAllowlist struct {
-	entries  []string
+	entries []string
+	// file, when set, adds the chats listed in it, read on every check.
+	file     string
 	resolver jidFormsResolver
 }
 
@@ -127,7 +129,7 @@ func (a *chatAllowlist) forms(ctx context.Context, jid string) []string {
 // form, as the map stands now.
 func (a *chatAllowlist) Set(ctx context.Context) map[string]bool {
 	set := make(map[string]bool, len(a.entries)*2)
-	for _, e := range a.entries {
+	for _, e := range append(fileChats(a.file), a.entries...) {
 		for _, f := range a.forms(ctx, e) {
 			set[f] = true
 		}

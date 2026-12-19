@@ -33,7 +33,8 @@ type targetArgs struct {
 
 func (a targetArgs) targets() targetArgs { return a }
 func scopedSpec[T interface{ targets() targetArgs }](s *Server, tool mcp.Tool, access toolAccess, target string, handler mcp.TypedToolHandlerFunc[T]) toolSpec {
-	return toolSpec{tool: tool, access: access, policy: chatScoped, target: target, handler: mcp.NewTypedToolHandler(func(ctx context.Context, req mcp.CallToolRequest, a T) (*mcp.CallToolResult, error) {
+	spec := toolSpec{tool: tool, access: access, policy: chatScoped, target: target}
+	spec.handler = mcp.NewTypedToolHandler(func(ctx context.Context, req mcp.CallToolRequest, a T) (*mcp.CallToolResult, error) {
 		if s.allow != nil {
 			ids := a.targets()
 			jid := ids.ChatJID
@@ -49,8 +50,19 @@ func scopedSpec[T interface{ targets() targetArgs }](s *Server, tool mcp.Tool, a
 				}
 			}
 		}
+		if s.sendGuarded(tool.Name, access) {
+			ids := a.targets()
+			jid := ids.ChatJID
+			if target == "recipient" {
+				jid = ids.Recipient
+			}
+			if jid == "" || !s.sendAllow.Allows(ctx, jid) {
+				return mcp.NewToolResultError(errSendNotAllowed.Error()), nil
+			}
+		}
 		return handler(ctx, req, a)
-	})}
+	})
+	return spec
 }
 func (s *Server) toolSpecs() []toolSpec {
 	specs := []toolSpec{
@@ -78,6 +90,7 @@ func (s *Server) toolSpecs() []toolSpec {
 		s.markChatReadTool(),
 		s.markReadTool(),
 		s.pairingStatusTool(),
+		s.pollMessagesTool(),
 		s.requestSyncTool(),
 		s.searchContactsTool(),
 		s.sendAudioMessageTool(),
@@ -120,6 +133,9 @@ func (s *Server) register(spec toolSpec) {
 		panic(fmt.Sprintf("unclassified tool: %s", spec.tool.Name))
 	}
 	if s.readOnly && spec.access != readOnlyAccess || s.allow != nil && spec.policy == chatDenied {
+		return
+	}
+	if s.sendGuarded(spec.tool.Name, spec.access) && spec.policy != chatScoped {
 		return
 	}
 	s.mcp.AddTool(spec.tool, spec.handler)
