@@ -32,6 +32,8 @@ type Server struct {
 	backfillSend  func(context.Context, string, int) (client.HistorySyncOutcome, error)
 	// allow restricts every tool and resource to these chats; nil = all chats.
 	allow *chatAllowlist
+	// sendAllow, when set, limits mutating tools to these chats.
+	sendAllow *chatAllowlist
 }
 
 // Options configures NewServerWithOptions.
@@ -44,6 +46,9 @@ type Options struct {
 	// chats (canonical JIDs from ParseChatAllowlist) and removes account-wide
 	// tools. Empty means no restriction.
 	AllowedChats []string
+	// SendAllowedChats, when non-empty, restricts mutating tools to these chats
+	// and leaves reading unrestricted.
+	SendAllowedChats []string
 }
 
 // NewServer constructs an MCP server with all tools registered against the
@@ -74,11 +79,20 @@ func NewServerWithOptions(c *client.Client, cache pairingCache, o Options) *Serv
 	if len(o.AllowedChats) > 0 {
 		instructions = append(instructions, "This server is restricted to an allowlist of chats chosen by its operator: list and search tools return only those chats, tools that target any other chat are refused, and account-wide tools (blocklist, privacy, status message, presence, creating or joining groups, labels) are unavailable. Use list_chats to see which chats are available.")
 	}
+	if len(o.SendAllowedChats) > 0 {
+		instructions = append(instructions, "Sending is restricted to an allowlist chosen by the operator: tools that change anything are refused unless they target a listed chat, and account-wide changes are unavailable. Reading is not restricted by this list.")
+	}
 	s := &Server{client: c, cache: cache, readOnly: o.ReadOnly, labelsEnabled: o.LabelsEnabled}
 	if len(o.AllowedChats) > 0 {
 		s.allow = &chatAllowlist{entries: append([]string(nil), o.AllowedChats...)}
 		if c != nil && c.Store() != nil {
 			s.allow.resolver = c.Store()
+		}
+	}
+	if len(o.SendAllowedChats) > 0 {
+		s.sendAllow = &chatAllowlist{entries: append([]string(nil), o.SendAllowedChats...)}
+		if c != nil && c.Store() != nil {
+			s.sendAllow.resolver = c.Store()
 		}
 	}
 	s.mcp = server.NewMCPServer(

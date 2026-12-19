@@ -48,6 +48,8 @@ Pairing flag (after 'login' or 'serve'; only affects a new pairing):
   -full-history     Ask the phone for a full history sync (env WHATSAPP_MCP_FULL_HISTORY)
   -read-only        Exclude WhatsApp mutation tools (env WHATSAPP_MCP_READ_ONLY)
   -enable-labels    Enable WhatsApp Business label sync and tools (env WHATSAPP_MCP_LABELS)
+  -send-allowed-chats  Restrict sending to these chats; reading stays unrestricted
+                    (env WHATSAPP_MCP_SEND_ALLOWED_CHATS)
   -allowed-chats    Restrict all tools to these chats: comma-separated phone numbers,
                     JIDs, LIDs or group JIDs (env WHATSAPP_MCP_ALLOWED_CHATS)
   -recover-chats    Ask the phone to resend unavailable messages in these chats

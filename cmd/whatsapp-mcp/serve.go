@@ -91,7 +91,7 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	d, err := daemon.New(daemon.Config{
 		Addr:   cfg.addr,
 		Driver: drv, MCPHandler: func(state daemon.PairState) http.Handler {
-			return mcpsrv.NewServerWithOptions(c, state, mcpsrv.Options{ReadOnly: cfg.readOnly, LabelsEnabled: cfg.labelsEnabled, AllowedChats: cfg.allowedChats}).HTTPHandler()
+			return mcpsrv.NewServerWithOptions(c, state, mcpsrv.Options{ReadOnly: cfg.readOnly, LabelsEnabled: cfg.labelsEnabled, AllowedChats: cfg.allowedChats, SendAllowedChats: cfg.sendAllowedChats}).HTTPHandler()
 		},
 		AuthToken:      cfg.authToken,
 		PublicOrigin:   cfg.publicOrigin,
