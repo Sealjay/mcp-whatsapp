@@ -15,6 +15,7 @@ type serveConfig struct {
 	addr, authToken, transferAddr, transferToken, mediaRoot, publicOrigin string
 	readOnly, labelsEnabled, linkPreviews, fullHistory                    bool
 	allowedChats, sendAllowedChats, recoverChats                          []string
+	sendAllowedFile                                                       string
 	archiveCfg                                                            client.MediaArchiveConfig
 }
 
@@ -46,6 +47,7 @@ func parseServeConfig(args []string) (serveConfig, error) {
 	fs.BoolVar(&cfg.labelsEnabled, "enable-labels", cfg.labelsEnabled, "enable WhatsApp Business label sync and tools (env WHATSAPP_MCP_LABELS)")
 	allowedChatsRaw := fs.String("allowed-chats", os.Getenv("WHATSAPP_MCP_ALLOWED_CHATS"), "restrict all tools to these chats: comma-separated phone numbers, JIDs, LIDs or group JIDs (env WHATSAPP_MCP_ALLOWED_CHATS)")
 	sendAllowedRaw := fs.String("send-allowed-chats", os.Getenv("WHATSAPP_MCP_SEND_ALLOWED_CHATS"), "restrict sending and other changes to these chats, leaving reading unrestricted (env WHATSAPP_MCP_SEND_ALLOWED_CHATS)")
+	fs.StringVar(&cfg.sendAllowedFile, "send-allowed-file", os.Getenv("WHATSAPP_MCP_SEND_ALLOWED_FILE"), "JSON access file whose chats may be sent to, re-read on every send (env WHATSAPP_MCP_SEND_ALLOWED_FILE)")
 	recoverChatsRaw := fs.String("recover-chats", os.Getenv("WHATSAPP_MCP_RECOVER_CHATS"), "ask the phone to resend unavailable messages in these chats: comma-separated phone numbers, JIDs, LIDs or group JIDs (env WHATSAPP_MCP_RECOVER_CHATS)")
 	fs.BoolVar(&cfg.linkPreviews, "enable-link-previews", cfg.linkPreviews, "fetch a link preview for sent text that contains a URL (env WHATSAPP_MCP_LINK_PREVIEWS)")
 	if err := fs.Parse(args); err != nil {
@@ -67,6 +69,9 @@ func parseServeConfig(args []string) (serveConfig, error) {
 	cfg.sendAllowedChats, err = sendAllowlist(fs, *sendAllowedRaw, cfg)
 	if err != nil {
 		return cfg, fmt.Errorf("-send-allowed-chats: %v", err)
+	}
+	if cfg.sendAllowedFile != "" && (cfg.readOnly || cfg.transferAddr != "") {
+		return cfg, errors.New("-send-allowed-file cannot be combined with -read-only or -transfer-addr")
 	}
 	cfg.recoverChats, err = recoveryChats(*recoverChatsRaw, cfg.readOnly, cfg.allowedChats)
 	if err != nil {

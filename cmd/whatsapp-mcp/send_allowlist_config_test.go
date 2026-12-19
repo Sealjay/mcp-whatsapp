@@ -18,3 +18,14 @@ func TestParseServeConfigSendAllowlist(t *testing.T) {
 		}
 	}
 }
+
+func TestParseServeConfigSendAllowFile(t *testing.T) {
+	t.Setenv("WHATSAPP_MCP_READ_ONLY", "")
+	cfg, err := parseServeConfig([]string{"-send-allowed-file", "/nonexistent/access.json"})
+	if err != nil || cfg.sendAllowedFile != "/nonexistent/access.json" {
+		t.Fatalf("file=%q err=%v", cfg.sendAllowedFile, err)
+	}
+	if _, err := parseServeConfig([]string{"-send-allowed-file", "x", "-read-only"}); err == nil {
+		t.Error("read-only: expected an error")
+	}
+}

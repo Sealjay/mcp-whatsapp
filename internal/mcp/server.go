@@ -49,6 +49,9 @@ type Options struct {
 	// SendAllowedChats, when non-empty, restricts mutating tools to these chats
 	// and leaves reading unrestricted.
 	SendAllowedChats []string
+	// SendAllowedFile, when set, adds the chats of a JSON access file to the
+	// send allowlist. It is read on every check, so edits apply at once.
+	SendAllowedFile string
 }
 
 // NewServer constructs an MCP server with all tools registered against the
@@ -79,7 +82,7 @@ func NewServerWithOptions(c *client.Client, cache pairingCache, o Options) *Serv
 	if len(o.AllowedChats) > 0 {
 		instructions = append(instructions, "This server is restricted to an allowlist of chats chosen by its operator: list and search tools return only those chats, tools that target any other chat are refused, and account-wide tools (blocklist, privacy, status message, presence, creating or joining groups, labels) are unavailable. Use list_chats to see which chats are available.")
 	}
-	if len(o.SendAllowedChats) > 0 {
+	if len(o.SendAllowedChats) > 0 || o.SendAllowedFile != "" {
 		instructions = append(instructions, "Sending is restricted to an allowlist chosen by the operator: tools that change anything are refused unless they target a listed chat, and account-wide changes are unavailable. Reading is not restricted by this list.")
 	}
 	s := &Server{client: c, cache: cache, readOnly: o.ReadOnly, labelsEnabled: o.LabelsEnabled}
@@ -89,8 +92,8 @@ func NewServerWithOptions(c *client.Client, cache pairingCache, o Options) *Serv
 			s.allow.resolver = c.Store()
 		}
 	}
-	if len(o.SendAllowedChats) > 0 {
-		s.sendAllow = &chatAllowlist{entries: append([]string(nil), o.SendAllowedChats...)}
+	if len(o.SendAllowedChats) > 0 || o.SendAllowedFile != "" {
+		s.sendAllow = &chatAllowlist{entries: append([]string(nil), o.SendAllowedChats...), file: o.SendAllowedFile}
 		if c != nil && c.Store() != nil {
 			s.sendAllow.resolver = c.Store()
 		}

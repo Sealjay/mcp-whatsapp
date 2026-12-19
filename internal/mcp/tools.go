@@ -90,6 +90,7 @@ func (s *Server) toolSpecs() []toolSpec {
 		s.markChatReadTool(),
 		s.markReadTool(),
 		s.pairingStatusTool(),
+		s.pollMessagesTool(),
 		s.requestSyncTool(),
 		s.searchContactsTool(),
 		s.sendAudioMessageTool(),

@@ -42,6 +42,7 @@ var expectedToolNames = []string{
 	"mark_chat_read",
 	"mark_read",
 	"pairing_status",
+	"poll_messages",
 	"request_sync",
 	"resync_labels",
 	"search_contacts",
@@ -129,7 +130,7 @@ func TestNewServer_RegistersAllTools(t *testing.T) {
 
 func TestNewServer_ToolCount(t *testing.T) {
 	s := NewServer(nil, nil, true)
-	const want = 49
+	const want = 50
 	if got := len(s.MCP().ListTools()); got != want {
 		t.Errorf("tool count = %d, want %d", got, want)
 	}
@@ -142,8 +143,8 @@ func TestNewServer_LabelsDisabledDoesNotAdvertiseLabelTools(t *testing.T) {
 			t.Errorf("label tool %q is advertised while labels are disabled", name)
 		}
 	}
-	if got := len(s.MCP().ListTools()); got != 45 {
-		t.Fatalf("default tool count = %d, want 45", got)
+	if got := len(s.MCP().ListTools()); got != 46 {
+		t.Fatalf("default tool count = %d, want 46", got)
 	}
 }
 
@@ -181,6 +182,7 @@ func TestToolsByDomain(t *testing.T) {
 }
 
 var expectedReadOnlyTools = map[string]bool{
+	"poll_messages":        true,
 	"download_media":       true,
 	"get_blocklist":        true,
 	"get_chat":             true,

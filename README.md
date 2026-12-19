@@ -283,6 +283,7 @@ Enable with `serve -enable-labels` or `WHATSAPP_MCP_LABELS=1`. Label tools are n
 |---|---|
 | `is_on_whatsapp` | Batch-check which phone numbers are registered on WhatsApp |
 | `get_status` | Diagnose connection problems without retrieving a linking QR |
+| `poll_messages` | Messages in arrival order as JSON, for programs that watch for new ones |
 | `pairing_status` | Check `setup_state` during authorised pairing only. Keep the linking QR secret |
 
 ### Deferred
@@ -351,6 +352,8 @@ Pair the account first. Give `-allowed-chats` a comma-separated list of phone nu
 ### Restrict sending to chats
 
 Give `-send-allowed-chats` the same kind of list to let tools read everything but change only the listed chats. Sends, replies, reactions, edits, deletions, read receipts, typing indicators and group changes are refused for any other chat. Account-wide changes (blocking, privacy, status message, presence, creating or joining groups) are unavailable. `transcribe_audio` is not affected. A supplied list must contain at least one valid chat. You can combine it with `-allowed-chats`, in which case a chat must be on both lists to be changed. You cannot combine it with `-read-only` or `-transfer-addr`.
+
+For a list that changes while the daemon runs, give `-send-allowed-file` (env `WHATSAPP_MCP_SEND_ALLOWED_FILE`) a JSON file of the form `{"allowFrom": ["15550000001@s.whatsapp.net"], "groups": {"120363000000000001@g.us": {}}}`. It is re-read on every check and never written. A missing or invalid file allows nothing. Chats from `-send-allowed-chats` are allowed too. In a container, mount the file's directory rather than the file, so that editors which replace the file keep working.
 
 ### Link previews
 
