@@ -68,7 +68,7 @@ func TestSendWithMentionsRefusesInvalidRequestsBeforeRateLimit(t *testing.T) {
 	missingModeAddress := valid
 	missingModeAddress.Participants = []types.GroupParticipant{{JID: phone}}
 	badTimer := valid
-	badTimer.IsEphemeral = true
+	badTimer.DisappearingTimer = 10
 	c, sent := newOfflinePairedClient(t, ratelimit.New(ratelimit.DefaultConfig()))
 	for _, tc := range []struct {
 		name, recipient, message string
@@ -88,7 +88,7 @@ func TestSendWithMentionsRefusesInvalidRequestsBeforeRateLimit(t *testing.T) {
 		{"ambiguous target", chat, token, []string{lid.String()}, &ambiguous, "multiple"},
 		{"ambiguous wire address", chat, token, []string{phone.String()}, &ambiguous, "multiple"},
 		{"unavailable mode address", chat, token, []string{phone.String()}, &missingModeAddress, "no address"},
-		{"missing duration", chat, token, []string{lid.String()}, &badTimer, "settings"},
+		{"inconsistent timer", chat, token, []string{lid.String()}, &badTimer, "settings"},
 		{"plain text", chat, "Thanks!", []string{lid.String()}, &valid, "standalone"},
 		{"longer number", chat, token + "9", []string{lid.String()}, &valid, "standalone"},
 		{"word prefix", chat, "example" + token, []string{lid.String()}, &valid, "standalone"},
