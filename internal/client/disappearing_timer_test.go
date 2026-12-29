@@ -5,10 +5,13 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	waProto "go.mau.fi/whatsmeow/binary/proto"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/sealjay/mcp-whatsapp/internal/store"
 )
 
 func TestDisappearingTimerWorkflow(t *testing.T) {
@@ -60,7 +63,6 @@ func TestDisappearingTimerRefusesBeforeUploadOrSend(t *testing.T) {
 		err  error
 	}{
 		{"lookup error", nil, errors.New("offline")}, {"missing", nil, nil},
-		{"missing duration", &types.GroupInfo{GroupEphemeral: types.GroupEphemeral{IsEphemeral: true}}, nil},
 		{"inconsistent", &types.GroupInfo{GroupEphemeral: types.GroupEphemeral{DisappearingTimer: 10}}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -94,5 +96,86 @@ func TestDisappearingTimerContent(t *testing.T) {
 	applyDisappearingTimer(plain, 0)
 	if plain.GetConversation() != "ordinary" || plain.ExtendedTextMessage != nil {
 		t.Fatal("untimed text changed")
+	}
+}
+
+// TestDisappearingTimerZeroWithEphemeralFlag verifies that groups carrying
+// IsEphemeral=true with DisappearingTimer=0 (as whatsmeow sets when WhatsApp
+// includes an <ephemeral expiration="0"/> element on a non-disappearing group)
+// send normally without setting a message expiration.
+func TestDisappearingTimerZeroWithEphemeralFlag(t *testing.T) {
+	c, sent := newOfflinePairedClient(t, nil)
+	claimSendTestAccount(t, c)
+	ctx := context.Background()
+	chat := types.NewJID("123456", types.GroupServer)
+	member := types.NewJID("447700900001", types.DefaultUserServer)
+	stub(c).groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
+		return &types.GroupInfo{
+			GroupName:      types.GroupName{Name: "Synthetic group"},
+			AddressingMode: types.AddressingModePN,
+			GroupEphemeral: types.GroupEphemeral{IsEphemeral: true, DisappearingTimer: 0},
+			Participants:   []types.GroupParticipant{{JID: member, PhoneNumber: member}},
+		}, nil
+	}
+
+	result := c.sendPrepared(ctx, c.waClient(), chat, SendMediaOptions{Recipient: chat.String(), Caption: "Hello team"})
+	if !result.Success {
+		t.Fatalf("sendPrepared refused: %+v", result)
+	}
+	if (*sent)[0].msg.GetConversation() != "Hello team" || (*sent)[0].msg.ExtendedTextMessage != nil {
+		t.Fatalf("plain text got unexpected expiry or wrapper: %v", (*sent)[0].msg)
+	}
+
+	keyed := c.SendWithClientMessageID(ctx, chat.String(), "Idempotent hello", nil, false, false, "zero-timer-1")
+	if !keyed.Success || keyed.Outcome != sendOutcomeConfirmed {
+		t.Fatalf("SendWithClientMessageID refused: %+v", keyed)
+	}
+	if (*sent)[1].msg.GetConversation() != "Idempotent hello" || (*sent)[1].msg.ExtendedTextMessage != nil {
+		t.Fatalf("keyed text got unexpected expiry or wrapper: %v", (*sent)[1].msg)
+	}
+
+	mention := c.SendWithMentions(ctx, chat.String(), "Hi @"+member.User, []string{member.String()}, false)
+	if !mention.Success {
+		t.Fatalf("SendWithMentions refused: %+v", mention)
+	}
+	if exp := (*sent)[2].msg.GetExtendedTextMessage().GetContextInfo().GetExpiration(); exp != 0 {
+		t.Fatalf("mention expiration = %d, want 0", exp)
+	}
+
+	if err := c.SendReply(ctx, chat.String(), "ORIGINAL", member.User, "Agreed"); err != nil {
+		t.Fatalf("SendReply refused: %v", err)
+	}
+	if exp := (*sent)[3].msg.GetExtendedTextMessage().GetContextInfo().GetExpiration(); exp != 0 {
+		t.Fatalf("reply expiration = %d, want 0", exp)
+	}
+
+	poll := c.SendPoll(ctx, chat.String(), "Lunch?", []string{"Yes", "No"}, 1)
+	if !poll.Success {
+		t.Fatalf("SendPoll refused: %+v", poll)
+	}
+	p := (*sent)[4].msg
+	creation := p.GetPollCreationMessage()
+	if creation == nil {
+		creation = p.GetPollCreationMessageV3()
+	}
+	if exp := creation.GetContextInfo().GetExpiration(); exp != 0 {
+		t.Fatalf("poll expiration = %d, want 0", exp)
+	}
+
+	card := c.SendContactCard(ctx, chat.String(), "Alex", "447700900002", "")
+	if !card.Success {
+		t.Fatalf("SendContactCard refused: %+v", card)
+	}
+	if exp := (*sent)[5].msg.GetContactMessage().GetContextInfo().GetExpiration(); exp != 0 {
+		t.Fatalf("contact expiration = %d, want 0", exp)
+	}
+
+	start := time.Now().Add(time.Hour)
+	ev := c.CreateEvent(ctx, chat.String(), store.CalendarEvent{Name: "Fixture", StartTime: &start})
+	if !ev.Success {
+		t.Fatalf("CreateEvent refused: %+v", ev)
+	}
+	if exp := (*sent)[6].msg.GetEventMessage().GetContextInfo().GetExpiration(); exp != 0 {
+		t.Fatalf("event expiration = %d, want 0", exp)
 	}
 }

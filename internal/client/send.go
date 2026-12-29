@@ -228,7 +228,11 @@ func (c *Client) disappearingTimer(ctx context.Context, wa *whatsmeow.Client, ch
 func (c *Client) groupSendInfo(ctx context.Context, wa *whatsmeow.Client, chat types.JID) (*types.GroupInfo, error) {
 	lookup := c.apiFor(wa).GetGroupInfo
 	gi, err := lookup(ctx, chat)
-	if err != nil || gi == nil || (gi.IsEphemeral && gi.DisappearingTimer == 0) || (!gi.IsEphemeral && gi.DisappearingTimer != 0) {
+	// whatsmeow sets IsEphemeral whenever a group node carries an <ephemeral>
+	// element, including <ephemeral expiration="0"/> when disappearing messages
+	// are off (DisappearingTimer == 0). Only a nonzero timer without
+	// IsEphemeral is inconsistent.
+	if err != nil || gi == nil || (!gi.IsEphemeral && gi.DisappearingTimer != 0) {
 		return nil, fmt.Errorf("unable to verify group disappearing-message settings; message not sent")
 	}
 	return gi, nil
